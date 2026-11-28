@@ -192,9 +192,40 @@
 - owner: L/D ｜ scope: `apps/web/src/{binding,controls,rete}/**`、`e2e/**`、`packages/ir/src/index.ts`
 - 验收：参数浏览器改默认收起 + 展开懒加载（4 并发 + 退避重试）；绑定层补 warmup 权威补拉、订阅后 300ms 对账、5s 周期对账；动态节点注册绑定层 + `bind()` 返回 boolean 回滚；Pose 字段改 `text/inputMode` + `key={label}` + 7 元兜底；IR 数组项 `.finite()`；`playwright` 31 passed 连续 3 轮。
 
-## 后续（M5，先不细化）
+## M5 打磨与验收
 
-- **M5 打磨与验收**：IR 反序列化（保存/加载 `.rosui.json`）、LOD 混合渲染与 200 节点压测、撤销/重做、复制粘贴、错误 toast 统一、AC-1..5 逐条验收。
+### T-030 图保存 / 加载 `.rosui.json` ✅ 已完成
+- owner: D ｜ scope: `apps/web/src/rete/serialize.ts`、`apps/web/src/rete/editor.ts`、`apps/web/src/App.tsx`、`e2e/save-load.spec.ts`
+- 验收：工具栏「保存」下载 GraphIR v1（节点/位置/控件值/绑定模式/连线）；「加载」经 `parseGraph` 校验后还原画布并可继续编辑；非法文件 toast 报错且不破坏当前画布；e2e 覆盖「建图→保存→刷新→加载→值/连线一致」。已知限制：Script 的 `x` 只恢复 `code`（M5 验收按此口径）。
+- 落地：`apps/web/src/rete/serialize.ts`（`kindForType`/`serializeGraph`/`loadGraph`）、`nodes.ts` 的 `applyParamBinding`、`App.tsx` 保存/加载按钮与动态注册清理、`e2e/save-load.spec.ts`、ADR-007。
+- 二轮评审处置（PR #3 R2）：P1-A `restoreGraphBindings(result)` 让成功/回滚路径都 `clearDynamicRegistrations()` → `registerDynamic()` → 逐条 `bind()`；P2-A `loadToast(failedBindings, scriptCodeCount)` 合并「N 个运行期绑定未恢复」与「已加载脚本节点，运行前请确认来源」；P2-B 新增 `e2e/save-load-rollback.spec.ts`（DEV 钩子注入 `addConnection` 一次抛错 → 快照回滚，真 ROS 断言回滚后改 3.3 写回）；P2-E `playwright.config.ts` webServer 改 `cd apps/web && exec node ...vite.js`，避免 pnpm/sh PGID 分裂导致全量 e2e 后 CLI 不退出。逐条证据见 `docs/reviews/M5-review-round2.md`。
+
+### T-031 LOD 混合渲染与 200 节点压测 ✅ 已完成
+- owner: C ｜ scope: `apps/web/src/rete/**`、`e2e/perf.spec.ts`、`e2e/lod.spec.ts`、`docs/artifacts/**`
+- 验收：缩放 < 0.32 时节点内容降级为占位（控件不渲染）、> 0.38 恢复，中间区间保持原状态；占位节点**外框尺寸与 full 一致、input/output socket 中心偏移差 ≤2px**（`e2e/lod.spec.ts` 固化）；200 节点混合图（gain/pose/inspector/script + 149 连线）首帧对比为 placeholder < 0.85×full、拖动成本 ≤ full×1.2，数字记录到 `docs/reviews/M5-perf.md`。
+- 落地：`rete/lod.ts`（`useSyncExternalStore` 广播 + 双阈值 hysteresis + 尺寸缓存）、`rete/LodNode.tsx`（占位节点复用 classic 布局类与几何常量、保留 socket、不卸载 NodeView、选中态同步）、`editor.ts` 的 rAF 节流 zoomed → LOD + render/noderesized 尺寸采样、生产 `addNode()` 路径与 DEV `addNodeKind`、`e2e/perf.spec.ts`（默认跳过，`ROSUI_PERF=1` 开启）、`e2e/lod.spec.ts`。实测 full 首帧 743.8ms / placeholder 370.9ms，拖动均 ~16.2ms/帧。
+- 二轮评审处置（PR #4 R2）：P1-B placeholder 不再回写尺寸缓存 + `TYPE_SIZES` 按类型兜底（Pose 180×144 等）；P2-C 真实点击 `nodepicked` → DOM `selected`/`data-selected`，不依赖 `node.selected`；P2-D perf 拖动改 `performance.now()` 包裹 `area.translate` 的同步工作量；P2-E `playwright.config.ts` webServer 改 `cd apps/web && exec node ...vite.js`，避免 pnpm/sh PGID 分裂导致全量 e2e 后 CLI 不退出。
+
+### T-032 撤销 / 重做 + 复制粘贴 ✅ 已完成
+- owner: A ｜ scope: `apps/web/src/rete/editor.ts`、`apps/web/src/rete/history.ts`、`apps/web/src/App.tsx`、`apps/web/src/binding/useParamBinding.ts`、`e2e/undo-copy-paste.spec.ts`
+- 验收：节点增删、连线、控件值修改可撤销/重做（Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y），栈深 100；Ctrl/Cmd 多选后复制粘贴生成新 id、位置 `+40/+40`、保留值与内部连线，不复制 ROS 运行期绑定。
+- 落地：`apps/web/src/rete/history.ts` 纯 GraphIR 快照栈（100）+ `createClipboard/pasteGraph`；`editor.ts` 选中集合 `Set<string>`、placeholder DOM 同步与 render 热路径 O(1) 选中标记；`App.tsx` 80ms 自动提交合并、静默恢复、串行队列、6 个 DEV 验收 API 与快捷键；自动 commit 不刷新 CurrentIR 以避免 200 节点批量建图时 LOD 首帧回归；`useParamBinding.dismissToast()` 清静默恢复前残留 ROS toast。`e2e/undo-copy-paste.spec.ts` 4 条真键盘用例 + `apps/web/src/rete/history.test.ts` 9 例纯函数单测。
+- 反馈闭环：独立复核「无 P0/P1」；3 条 P2 已修/记录——pending 80ms commit 在 undo/redo/paste 前定稿，恢复失败不推进历史栈，静默恢复清 `binding.toast`；仅剩「中途 loadGraph 失败画布可能部分重建」「Ctrl+C 未入串行队列」「快速 undo/redo 用例未锁 position」为低风险 P2。
+- 门禁：build/check 0、vitest 61、全量 e2e 50 passed + 2 skipped `EXIT=0`、focused T-032 e2e 4 passed、`ROSUI_PERF=1` 2 passed、AC-5 脚本与 `e2e:shots` 通过（最终数字见 `docs/reviews/M5-t032-acceptance.md`）。
+
+### T-033 错误 toast 统一 + AC-1..5 逐条验收 ✅ 已完成
+- owner: R/Q ｜ scope: `apps/web/src/**`、`e2e/*`、`docs/reviews/M5-acceptance.md`
+- 落地：`apps/web/src/toast.ts` 的 `formatFailure({kind,param,reason})`（connect/load/bind/write/type/validate）+ App 10 处 `setLocalToast` 统一走 `pushToast`；`ParamBrowser.onTypeReject(reason, param?)` 与 `useParamBinding` 三处 `onError` 补 `${nodeType}.${portKey}`；保留 `binding.toast || localToast`、`data-testid="ros-toast"`、8s timer 与内联 `control-error`/`script-error`/`param-error`。
+- AC-1..5：新增 `e2e/ac-acceptance.spec.ts`（AC-1 真 ROS + IR 同用例闭环、AC-4 杀 rosbridge 状态轨迹 + `connected:reconnected` 可观测）、`e2e/capture-ac.mjs`（AC-5 100 节点 longtask 0.0ms）；AC-2 复用 `m1-connected.png` / `m1-disconnected.png` 与既有 C2/C2b 用例；AC-3 两处阈值收紧到 1s。逐条映射、门禁数字与缺口修复见 `docs/reviews/M5-acceptance.md`。
+- 反馈闭环：AC-4 预警的 stale connected 缺口已补 `apps/web/src/ros/RosClient.ts` `transport.on('close', () => this.handleTransportClose(generation))` + `App.tsx` `data-detail` + `RosClient.test.ts` 新单测，未弱化验收口径。
+- 门禁：build/check 0、vitest 52、全量 e2e 46 passed + 2 skipped `EXIT=0`、`ROSUI_PERF=1` 2 passed、AC-5 脚本 `EXIT=0`（perf 浮点边界加 1e-6 容差后复跑通过）。
+
+### T-034 M6 Phase 1 UI Shell ✅ 已完成
+- owner: A ｜ scope: `apps/web/src/ui/**`、`apps/web/src/App.tsx`、`apps/web/src/styles.css`、`apps/web/src/binding/useParamBinding.ts`、`e2e/workspace-shell.spec.ts`
+- 落地：AppShell/Explorer/EditorTabs/BottomPanel/StatusBar + Inspector；保留 toolbar、history、save/load、快捷键、binding 与初始 5 节点 + 1 连线；`.editor-pane-graph { display:flex }` 修复画布高度 0 的点击命中；IR 从 overlay 移到 Inspector；`useParamBinding` 增加 `lastKnownGoodAtRequest` 初值覆盖竞态守卫。
+- 验收：58 条 e2e / 56 passed + 2 skipped（perf 默认跳过，2.3m，E2E=0）；`workspace-shell` 4/4、controls 9/9；`ROSUI_PERF=1` 2 passed（full 724.9ms / placeholder 280.2ms）；build/check/vitest 65/diff 全 0。
+- 审查：独立只读 review 无 P0/P1；P2-1/P2-2/P2-3 已处置（IR tab note/ARIA/视口高度），P2-4 已补单测，P2-5 留 Phase 2；`e2e/demo-stack.ts` 补 `ensureRosapi()` 修 AC-4 后 rosapi 复用 flake；详见 `docs/reviews/M6-phase1-acceptance.md`。
+- 后续：D2/D8 默认解释待用户确认；Phase 2 接 workspace agent、真实文件树与参数/驱动/话题 introspection。
 
 ## 依赖图（ASCII）
 

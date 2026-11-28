@@ -306,6 +306,21 @@ export class ParamBindingController {
     this.pendingTimers.clear();
   }
 
+  /**
+   * 所有 getParam 回调共用的过期判定：请求发出后用户又写过、权威值已变更，
+   * 或仍在写后回声抑制窗口且返回值与当前值不同，都不能写回控件。
+   */
+  private isStaleGetParamResult(
+    entry: Entry,
+    writeSeqAtRequest: number,
+    lastKnownGoodAtRequest: ParamValue,
+    resultValue: ParamValue,
+  ): boolean {
+    if (entry.writeSeq !== writeSeqAtRequest) return true;
+    if (!sameValue(entry.lastKnownGood, lastKnownGoodAtRequest)) return true;
+    return this.now() < entry.echoUntil && !sameValue(resultValue, entry.lastKnownGood);
+  }
+
   private applyStatus(status: RosStatus): void {
     const connected = status === 'connected';
     if (connected) this.startReconcile();
@@ -327,27 +342,40 @@ export class ParamBindingController {
     entry.active = true;
     const token = ++entry.activateToken;
     const writeSeqAtRequest = entry.writeSeq;
+    const lastKnownGoodAtRequest = entry.lastKnownGood;
     const ref = entry.definition.ref;
+    // 订阅在 getParam 完成后建立；stale 结果只跳过写控件，不跳过订阅，
+    // 否则用户写入后外部 ROS 变化永远收不到，5s 对账也因 active=false 停摆。
     void this.client.getParam(ref).then(
       (result) => {
         if (this.disposed || this.entries.get(entry.key) !== entry) return;
         if (entry.activateToken !== token || !entry.active) return;
         // 拉初值期间用户已经改过值：用户输入优先，别被迟到的 getParam 覆盖。
-        if (entry.writeSeq !== writeSeqAtRequest) return;
+        if (
+          this.isStaleGetParamResult(entry, writeSeqAtRequest, lastKnownGoodAtRequest, result.value)
+        ) {
+          // 迟到的初值不写控件，但 binding 必须继续存在：否则用户写成功后
+          // 外部 ROS 变化收不到，5s 对账也因 active=false 停摆。
+          this.armInitialSubscription(entry, token, ref);
+          return;
+        }
         if (!matchesBindingType(result.value, entry.definition.valueType)) {
           entry.control.setReadonly(true);
+          entry.active = false;
           return;
         }
         // init 来源：只更新控件，不触发 setParam 回灌。
         entry.lastKnownGood = result.value;
         entry.control.setValue(result.value, 'init');
         entry.control.setReadonly(false);
+        this.armInitialSubscription(entry, token, ref);
       },
       () => {
         if (this.disposed || this.entries.get(entry.key) !== entry) return;
         // rosapi 忙/瞬断时 getParam 会失败：重试而不是把控件永久锁死。
         if (entry.retries >= 3) {
           entry.control.setReadonly(true);
+          entry.active = false;
           return;
         }
         entry.retries += 1;
@@ -361,28 +389,42 @@ export class ParamBindingController {
         }, retryDelay);
         this.pendingTimers.add(handle);
       },
-    ).finally(() => {
-      if (this.disposed || this.entries.get(entry.key) !== entry) return;
-      if (entry.activateToken !== token || !entry.active) return;
-      // 订阅在初值拉取完成后建立，首帧 300ms 窗口从此时开始。
-      entry.warmupUntil = this.now() + INITIAL_EVENT_WINDOW_MS;
-      entry.unsubscribe = this.client.subscribeParam(ref, (value) => this.onParamEvent(entry, value));
-      // 订阅建立前发生的外部改值不会补发事件（例如刚连上就被 ros2 param set）。
-      // 窗口结束后补拉一次权威值，保证 UI 最终收敛。
-      const handle = setTimeout(() => {
-        this.pendingTimers.delete(handle);
-        void this.refreshOnce(entry, token);
-      }, INITIAL_EVENT_WINDOW_MS);
-      this.pendingTimers.add(handle);
-    });
+    );
+  }
+
+  /** getParam 返回后建立首帧订阅与一次性补拉；stale 结果也订阅，只是不把旧值写回控件。 */
+  private armInitialSubscription(
+    entry: Entry,
+    token: number,
+    ref: ParamBindingRef,
+  ): void {
+    if (this.disposed || this.entries.get(entry.key) !== entry) return;
+    if (entry.activateToken !== token || !entry.active) return;
+    // 订阅在初值拉取完成后建立，首帧 300ms 窗口从此时开始。
+    entry.warmupUntil = this.now() + INITIAL_EVENT_WINDOW_MS;
+    entry.unsubscribe = this.client.subscribeParam(ref, (value) => this.onParamEvent(entry, value));
+    // 订阅建立前发生的外部改值不会补发事件（例如刚连上就被 ros2 param set）。
+    // 窗口结束后补拉一次权威值，保证 UI 最终收敛。
+    const handle = setTimeout(() => {
+      this.pendingTimers.delete(handle);
+      void this.refreshOnce(entry, token);
+    }, INITIAL_EVENT_WINDOW_MS);
+    this.pendingTimers.add(handle);
   }
 
   /** 窗口结束后补拉一次权威值：只在与 lastKnownGood 不同时更新，避免把刚写进去的值又冲掉。 */
   private async refreshOnce(entry: Entry, token: number): Promise<void> {
+    const writeSeqAtRequest = entry.writeSeq;
+    const lastKnownGoodAtRequest = entry.lastKnownGood;
     const result = await this.client.getParam(entry.definition.ref).catch(() => null);
     if (!result) return;
     if (this.disposed || this.entries.get(entry.key) !== entry) return;
     if (entry.activateToken !== token || !entry.active) return;
+    if (
+      this.isStaleGetParamResult(entry, writeSeqAtRequest, lastKnownGoodAtRequest, result.value)
+    ) {
+      return;
+    }
     if (!matchesBindingType(result.value, entry.definition.valueType)) return;
     if (sameValue(result.value, entry.lastKnownGood)) return;
     entry.lastKnownGood = result.value;
@@ -406,10 +448,22 @@ export class ParamBindingController {
       // 否则「刚连上就被外部改值」的事件会被窗口吞掉，UI 永远停在初值。
       if (entry.warmupRefresh) return;
       entry.warmupRefresh = true;
+      const writeSeqAtRequest = entry.writeSeq;
+      const lastKnownGoodAtRequest = entry.lastKnownGood;
       void this.client.getParam(entry.definition.ref).then(
         (result) => {
           entry.warmupRefresh = false;
           if (this.disposed || this.entries.get(entry.key) !== entry || !entry.active) return;
+          if (
+            this.isStaleGetParamResult(
+              entry,
+              writeSeqAtRequest,
+              lastKnownGoodAtRequest,
+              result.value,
+            )
+          ) {
+            return;
+          }
           if (!matchesBindingType(result.value, entry.definition.valueType)) return;
           if (sameValue(result.value, entry.lastKnownGood)) return;
           entry.lastKnownGood = result.value;
@@ -488,6 +542,8 @@ export interface UseParamBindingResult {
     value: ParamValue,
     instanceId?: string,
   ): void;
+  /** T-032：静默恢复 undo/redo/粘贴时清掉仍挂着的 ROS 写入/绑定错误提示。 */
+  dismissToast(): void;
 }
 
 export function useParamBinding(client?: RosClient): UseParamBindingResult {
@@ -580,10 +636,15 @@ export function useParamBinding(client?: RosClient): UseParamBindingResult {
       controllerRef.current?.onControlChange(nodeType, portKey, value, instanceId),
     [],
   );
+  const dismissToast = useCallback(() => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = undefined;
+    setToast('');
+  }, []);
 
   // 保持返回对象稳定（除状态字段），避免调用方 effect 因引用变化反复重跑。
   return useMemo(
-    () => ({ status, statusDetail, toast, connect, disconnect, register, bind, unbind, onControlChange }),
-    [status, statusDetail, toast, connect, disconnect, register, bind, unbind, onControlChange],
+    () => ({ status, statusDetail, toast, connect, disconnect, register, bind, unbind, onControlChange, dismissToast }),
+    [status, statusDetail, toast, connect, disconnect, register, bind, unbind, onControlChange, dismissToast],
   );
 }

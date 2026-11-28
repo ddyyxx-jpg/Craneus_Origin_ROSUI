@@ -7,6 +7,11 @@ import { loadGraph, serializeGraph, type LoadGraphResult } from './rete/serializ
 import { loadToast } from './loadToast';
 import { createNode, type RosuiNode } from './rete/nodes';
 import type { ParamBindingRef, ParamValue, RosStatus } from './ros';
+import { AppShell } from './ui/AppShell';
+import { BottomPanel } from './ui/BottomPanel';
+import { EditorTabs } from './ui/EditorTabs';
+import { Explorer, WORKSPACE_ROOTS } from './ui/Explorer';
+import { StatusBar } from './ui/StatusBar';
 import { getSharedClient } from './ros';
 import { createControlAdapter } from './binding/controlAdapter';
 import { useParamBinding } from './binding/useParamBinding';
@@ -77,9 +82,11 @@ export function App() {
   const [message, setMessage] = useState('正在初始化画布…');
   const [lastGain, setLastGain] = useState<number | null>(null);
   const [graph, setGraph] = useState<GraphIR | null>(null);
+  const [graphCounts, setGraphCounts] = useState({ nodes: 0, edges: 0 });
   const [url, setUrl] = useState('ws://127.0.0.1:9090');
   const [selectedPort, setSelectedPort] = useState<SelectedPort | null>(null);
   const [localToast, setLocalToast] = useState('');
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState(WORKSPACE_ROOTS[0]?.id ?? 'nav2027_ws');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // T-032：历史/剪贴板放在 ref 里，状态变化不触发画布 effect 重建。
@@ -90,6 +97,8 @@ export function App() {
   const autoCommitTimerRef = useRef<number | undefined>(undefined);
   const historyQueueRef = useRef<Promise<void>>(Promise.resolve());
   const devApiRef = useRef<HistoryDevApi | null>(null);
+  /** 加载期间撤销/重做/复制/粘贴必须忽略，否则会静默把文件加载替换成旧图。 */
+  const loadInFlightRef = useRef(false);
 
   // M5：错误提示统一经此出口，失败类传 FailureInput，成功/清空类直接传字符串。
   const pushToast = useCallback((message: FailureInput | string): void => {
@@ -101,9 +110,14 @@ export function App() {
   // M3/M5：所有节点的 unregister 都收进 allUnregisters，加载前统一清空，避免旧订阅泄漏。
   const allUnregisters = useRef<Array<() => void>>([]);
 
-  const refresh = useCallback(() => {
-    setGraph(snapshot(handleRef.current));
+  const refreshFromIR = useCallback((ir: GraphIR | null): void => {
+    setGraph(ir);
+    setGraphCounts({ nodes: ir?.nodes.length ?? 0, edges: ir?.edges.length ?? 0 });
   }, []);
+
+  const refresh = useCallback(() => {
+    refreshFromIR(snapshot(handleRef.current));
+  }, [refreshFromIR]);
 
   /** 无差别把当前图推入 undo 栈；显式 DEV commit 与加载/粘贴后的强制提交都走这里。 */
   const commitCurrentGraph = useCallback((): void => {
@@ -257,7 +271,7 @@ export function App() {
 
         setReady(true);
         setMessage('就绪 — 5 个节点（Gain/Threshold/Label/Mode/Switch），1 条连线。');
-        setGraph(snapshot(created));
+        refreshFromIR(snapshot(created));
         initialiseHistory();
 
         // T-032：初始图建成后才挂自动提交管道，避免初始化过程被当成用户动作。
@@ -300,6 +314,7 @@ export function App() {
     initialiseHistory,
     onValue,
     refresh,
+    refreshFromIR,
     scheduleGraphCommit,
     selectNode,
   ]);
@@ -324,6 +339,8 @@ export function App() {
 
   const statusClass = `ros-status ros-status--${binding.status}`;
   const connected = binding.status === 'connected';
+  const activeWorkspace =
+    WORKSPACE_ROOTS.find((root) => root.id === activeWorkspaceId) ?? WORKSPACE_ROOTS[0];
 
   const { bind, unbind } = binding;
   /** 动态新增的节点也要注册进绑定层，否则参数浏览器能「绑定成功」但实际没有订阅。 */
@@ -423,6 +440,7 @@ export function App() {
 
         setSelectedPort(null);
         setLastGain(null);
+        // loadGraph 已 clear 画布：从当前图刷新计数，避免 StatusBar 显示旧图数量。
         refresh();
         // P2-A：绑定失败与脚本来源提示合并展示，不再互相覆盖。
         pushToast(loadToast(failedBindings, result.scriptCodeCount));
@@ -440,7 +458,7 @@ export function App() {
             refresh();
           } catch {
             pushToast({ kind: 'load', reason: '画布已重置，请用备份恢复' });
-            setGraph(null);
+            refreshFromIR(null);
             setSelectedPort(null);
             setLastGain(null);
             lastCommittedRef.current = JSON.stringify(serializeGraph(editorHandle));
@@ -458,13 +476,23 @@ export function App() {
         restoringRef.current = false;
       }
     },
-    [clearDynamicRegistrations, commitCurrentGraph, refresh, restoreGraphBindings, pushToast],
+    [
+      clearDynamicRegistrations,
+      commitCurrentGraph,
+      refresh,
+      refreshFromIR,
+      restoreGraphBindings,
+      pushToast,
+    ],
   );
 
   const handleLoadGraph = useCallback(
     async (file: File): Promise<void> => {
       const editorHandle = handleRef.current;
-      if (!editorHandle) return;
+      // 校验文件前就占位：file.text()/JSON.parse() 窗口内 Ctrl+Z 也必须被静默忽略，
+      // 否则解析完成后旧 undo 栈会把刚加载的图替换掉。
+      if (!editorHandle || loadInFlightRef.current) return;
+      loadInFlightRef.current = true;
       try {
         // 扩展名校验按用户选中的文件名做；Playwright 可能传入无扩展名的下载临时文件，
         // 此时由后续 JSON.parse + parseGraph 做内容校验，不靠文件名放行/拒绝。
@@ -488,6 +516,8 @@ export function App() {
         await loadGraphInternal(editorHandle, ir, true);
       } catch (error: unknown) {
         pushToast({ kind: 'load', reason: error instanceof Error ? error.message : String(error) });
+      } finally {
+        loadInFlightRef.current = false;
       }
     },
     [loadGraphInternal, pushToast],
@@ -548,6 +578,7 @@ export function App() {
   const undoHistory = useCallback(
     (): Promise<void> =>
       enqueueHistoryAction(async () => {
+        if (loadInFlightRef.current) return;
         const previousState = historyRef.current;
         const step = undoSnapshot(previousState);
         if (!step.ir) return;
@@ -560,6 +591,7 @@ export function App() {
   const redoHistory = useCallback(
     (): Promise<void> =>
       enqueueHistoryAction(async () => {
+        if (loadInFlightRef.current) return;
         const previousState = historyRef.current;
         const step = redoSnapshot(previousState);
         if (!step.ir) return;
@@ -570,8 +602,8 @@ export function App() {
   );
 
   const copySelection = useCallback((): void => {
-    // 异步恢复（undo/redo/粘贴）期间画布可能只重建到一半；忽略此期间的复制，避免把中间态写入剪贴板。
-    if (restoringRef.current) return;
+    // 异步恢复/加载期间画布可能只重建到一半；忽略此期间的复制，避免把中间态写入剪贴板。
+    if (restoringRef.current || loadInFlightRef.current) return;
     const editorHandle = handleRef.current;
     if (!editorHandle) return;
     const ir = serializeGraph(editorHandle);
@@ -582,6 +614,7 @@ export function App() {
   const pasteSelection = useCallback(
     (): Promise<void> =>
       enqueueHistoryAction(async () => {
+        if (loadInFlightRef.current) return;
         const editorHandle = handleRef.current;
         const clipboard = clipboardRef.current;
         if (!editorHandle || !clipboard || clipboard.nodes.length === 0) return;
@@ -679,180 +712,278 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [copySelection, pasteSelection, redoHistory, undoHistory]);
 
-  return (
-    <div className="app">
-      <header className="toolbar">
-        <strong>ROSUI</strong>
-        <span className="status" data-testid="canvas-status" data-state={ready ? 'ready' : 'loading'}>
-          {message}
-        </span>
-        <span className="status" data-testid="gain-readout">
-          {lastGain === null ? '增益：—' : `增益：${lastGain}`}
-        </span>
-        <input
-          className="ros-url"
-          aria-label="rosbridge 地址"
-          data-testid="ros-url"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-          disabled={connected || binding.status === 'connecting'}
-        />
-        <button
-          type="button"
-          data-testid="ros-connect"
-          disabled={connected || binding.status === 'connecting'}
-          onClick={() => {
-            void binding.connect(url);
-          }}
-        >
-          连接
-        </button>
-        <button
-          type="button"
-          data-testid="ros-disconnect"
-          disabled={!connected}
-          onClick={() => binding.disconnect()}
-        >
-          断开
-        </button>
-        <span
-          className={statusClass}
-          data-testid="ros-status"
-          data-status={binding.status}
-          data-detail={`${binding.status}:${binding.statusDetail}`}
-        >
-          {STATUS_TEXT[binding.status]}
-        </span>
-        <button
-          type="button"
-          data-testid="add-gain"
-          disabled={!ready}
-          onClick={() => {
-            const editorHandle = handleRef.current;
-            if (!editorHandle) return;
-            void addNode(editorHandle, 'gain', 300, 520, onValue).then((node) => {
-              registerDynamic(node);
-              refresh();
-            });
-          }}
-        >
-          + Gain
-        </button>
-        <button
-          type="button"
-          data-testid="add-pose"
-          disabled={!ready}
-          onClick={() => {
-            const editorHandle = handleRef.current;
-            if (!editorHandle) return;
-            // M3：Pose 不在默认 5 节点里，点按钮加到画布空白处并注册绑定。
-            const node = createNode('pose', onValue);
-            const count = editorHandle.editor.getNodes().length;
-            void editorHandle.editor.addNode(node).then(() =>
-              editorHandle.area.translate(node.id, { x: 300 + count * 30, y: 520 + count * 20 }),
-            );
-            const adapter = createControlAdapter({
-              nodeType: node.spec.type,
-              portKey: node.spec.inputKey,
-              nodeId: node.id,
-              control: node.control,
-              onUserChange: handleUserChange,
-            });
-            allUnregisters.current.push(
-              binding.register(
-                'Pose',
-                'pose',
-                {
-                  ...adapter,
-                  setValue(value, origin) {
-                    adapter.setValue(value, origin);
-                    refresh();
-                  },
-                },
-                node.id,
-              ),
-            );
+  const addNodePosition = useCallback((width: number, height: number) => {
+    const editorHandle = handleRef.current;
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!editorHandle || !rect || rect.width === 0 || rect.height === 0) return null;
+    const area = editorHandle.area.area;
+    const transform = area.transform;
+    const k = transform.k;
+    // 视口在图坐标下的可用范围（保留 24px 屏幕边距），保证新节点整框可见。
+    const viewLeft = (24 - transform.x) / k;
+    const viewTop = (24 - transform.y) / k;
+    const viewRight = (rect.width - 24 - transform.x) / k;
+    const viewBottom = (rect.height - 24 - transform.y) / k;
+    if (viewRight < viewLeft || viewBottom < viewTop) return null;
+
+    // 占用盒取真实节点 DOM rect 反推的图坐标；只认带 data-node-id 的节点根节点，避免子节点重复计入。
+    const occupied = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-node-id]'),
+    )
+      .filter((element) => element.style.position === 'absolute')
+      .map((element) => element.getBoundingClientRect())
+      .filter((box) => box.width > 0 && box.height > 0)
+      .map((box) => ({
+        left: (box.left - rect.left - transform.x) / k,
+        right: (box.right - rect.left - transform.x) / k,
+        top: (box.top - rect.top - transform.y) / k,
+        bottom: (box.bottom - rect.top - transform.y) / k,
+      }));
+    const gap = 8 / k;
+    const overlaps = (x: number, y: number): boolean =>
+      occupied.some(
+        (box) =>
+          x < box.right + gap &&
+          x + width + gap > box.left &&
+          y < box.bottom + gap &&
+          y + height + gap > box.top,
+      );
+
+    // 16px 屏幕步长保持自由画布手感，不引入网格吸附/自动布局。
+    const step = 16 / k;
+    for (let y = viewTop; y <= viewBottom - height; y += step) {
+      for (let x = viewLeft; x <= viewRight - width; x += step) {
+        if (!overlaps(x, y)) return { x, y };
+      }
+    }
+
+    // 当前视口被占满：退到所有旧节点右侧的空图区，并平移画布把它带入视口。
+    // 只改视口 transform，不改任何节点图坐标，因此不涉及布局持久化。
+    const maxRight = occupied.reduce((max, box) => Math.max(max, box.right), viewLeft);
+    const fallbackX = maxRight + 24 / k;
+    const fallbackY = viewTop;
+    // 兜底点同样做占用检测，绝不允许覆盖已有节点。
+    if (overlaps(fallbackX, fallbackY)) return null;
+    void area.translate(24 - fallbackX * k, 24 - fallbackY * k);
+    return { x: fallbackX, y: fallbackY };
+  }, []);
+
+  const toolbar = (
+    <header className="toolbar">
+      <strong>ROSUI</strong>
+      <span className="status" data-testid="canvas-status" data-state={ready ? 'ready' : 'loading'}>
+        {message}
+      </span>
+      <span className="status" data-testid="gain-readout">
+        {lastGain === null ? '增益：—' : `增益：${lastGain}`}
+      </span>
+      <input
+        className="ros-url"
+        aria-label="rosbridge 地址"
+        data-testid="ros-url"
+        value={url}
+        onChange={(event) => setUrl(event.target.value)}
+        disabled={connected || binding.status === 'connecting'}
+      />
+      <button
+        type="button"
+        data-testid="ros-connect"
+        disabled={connected || binding.status === 'connecting'}
+        onClick={() => {
+          void binding.connect(url);
+        }}
+      >
+        连接
+      </button>
+      <button
+        type="button"
+        data-testid="ros-disconnect"
+        disabled={!connected}
+        onClick={() => binding.disconnect()}
+      >
+        断开
+      </button>
+      <span
+        className={statusClass}
+        data-testid="ros-status"
+        data-status={binding.status}
+        data-detail={`${binding.status}:${binding.statusDetail}`}
+      >
+        {STATUS_TEXT[binding.status]}
+      </span>
+      <button
+        type="button"
+        data-testid="add-gain"
+        disabled={!ready}
+        onClick={() => {
+          const editorHandle = handleRef.current;
+          const position = addNodePosition(180, 119);
+          if (!editorHandle || !position) return;
+          void addNode(editorHandle, 'gain', position.x, position.y, onValue).then((node) => {
+            registerDynamic(node);
             refresh();
-          }}
-        >
-          + Pose
-        </button>
-        <button
-          type="button"
-          data-testid="add-inspector"
-          disabled={!ready}
-          onClick={() => {
-            const editorHandle = handleRef.current;
-            if (!editorHandle) return;
-            void addNode(editorHandle, 'inspector', 300, 700, onValue).then(() => refresh());
-          }}
-        >
-          + Inspector
-        </button>
-        <button
-          type="button"
-          data-testid="add-script"
-          disabled={!ready}
-          onClick={() => {
-            const editorHandle = handleRef.current;
-            if (!editorHandle) return;
-            void addNode(editorHandle, 'script', 600, 700, onValue).then((node) => {
-              registerDynamic(node);
-              refresh();
-            });
-          }}
-        >
-          + Script
-        </button>
-        <button
-          type="button"
-          data-testid="save-graph"
-          disabled={!ready}
-          onClick={handleSaveGraph}
-        >
-          保存图
-        </button>
-        <button
-          type="button"
-          data-testid="load-graph"
-          disabled={!ready}
-          onClick={() => fileInputRef.current?.click()}
-        >
-          加载图
-        </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          className="graph-file-input"
-          data-testid="load-graph-input"
-          accept=".json,.rosui.json,application/json"
-          onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) void handleLoadGraph(file);
-            event.target.value = '';
-          }}
-        />
-      </header>
-      {binding.toast || localToast ? (
-        <div className="ros-toast" data-testid="ros-toast" role="alert">
-          {binding.toast || localToast}
-        </div>
-      ) : null}
-      <div className="workspace">
-        <div ref={canvasRef} className="canvas" />
-        <ParamBrowser
-          client={getSharedClient()}
-          status={binding.status}
-          selected={selectedPort}
-          onBind={handleBind}
-          onUnbind={handleUnbind}
-          onTypeReject={handleTypeReject}
-        />
-        <aside className="ir-panel">
-          <div className="ir-title">当前 IR（只读）</div>
-          <CurrentIR graph={graph} />
-        </aside>
-      </div>
+          });
+        }}
+      >
+        + Gain
+      </button>
+      <button
+        type="button"
+        data-testid="add-pose"
+        disabled={!ready}
+        onClick={() => {
+          const editorHandle = handleRef.current;
+          const position = addNodePosition(240, 150);
+          if (!editorHandle || !position) return;
+          // M3：Pose 不在默认 5 节点里，点按钮加到当前画布可见区域并注册绑定。
+          const node = createNode('pose', onValue);
+          void editorHandle.editor.addNode(node).then(() =>
+            editorHandle.area.translate(node.id, position),
+          );
+          const adapter = createControlAdapter({
+            nodeType: node.spec.type,
+            portKey: node.spec.inputKey,
+            nodeId: node.id,
+            control: node.control,
+            onUserChange: handleUserChange,
+          });
+          allUnregisters.current.push(
+            binding.register(
+              'Pose',
+              'pose',
+              {
+                ...adapter,
+                setValue(value, origin) {
+                  adapter.setValue(value, origin);
+                  refresh();
+                },
+              },
+              node.id,
+            ),
+          );
+          refresh();
+        }}
+      >
+        + Pose
+      </button>
+      <button
+        type="button"
+        data-testid="add-inspector"
+        disabled={!ready}
+        onClick={() => {
+          const editorHandle = handleRef.current;
+          const position = addNodePosition(180, 119);
+          if (!editorHandle || !position) return;
+          void addNode(editorHandle, 'inspector', position.x, position.y, onValue).then(() => refresh());
+        }}
+      >
+        + Inspector
+      </button>
+      <button
+        type="button"
+        data-testid="add-script"
+        disabled={!ready}
+        onClick={() => {
+          const editorHandle = handleRef.current;
+          const position = addNodePosition(252, 273);
+          if (!editorHandle || !position) return;
+          void addNode(editorHandle, 'script', position.x, position.y, onValue).then((node) => {
+            registerDynamic(node);
+            refresh();
+          });
+        }}
+      >
+        + Script
+      </button>
+      <button
+        type="button"
+        data-testid="save-graph"
+        disabled={!ready}
+        onClick={handleSaveGraph}
+      >
+        保存图
+      </button>
+      <button
+        type="button"
+        data-testid="load-graph"
+        disabled={!ready}
+        onClick={() => fileInputRef.current?.click()}
+      >
+        加载图
+      </button>
+      <input
+        ref={fileInputRef}
+        type="file"
+        className="graph-file-input"
+        data-testid="load-graph-input"
+        accept=".json,.rosui.json,application/json"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) void handleLoadGraph(file);
+          event.target.value = '';
+        }}
+      />
+    </header>
+  );
+
+  const toast = binding.toast || localToast ? (
+    <div className="ros-toast" data-testid="ros-toast" role="alert">
+      {binding.toast || localToast}
     </div>
+  ) : null;
+
+  const irPanel = (
+    <aside className="ir-panel">
+      <div className="ir-title">当前 IR（只读）</div>
+      <CurrentIR graph={graph} />
+    </aside>
+  );
+
+  return (
+    <AppShell
+      topBar={toolbar}
+      explorer={
+        <Explorer
+          roots={WORKSPACE_ROOTS}
+          activeId={activeWorkspaceId}
+          onSelect={setActiveWorkspaceId}
+        />
+      }
+      editor={
+        <EditorTabs
+          graph={<div ref={canvasRef} className="canvas" />}
+          ir={
+            <div className="editor-ir-note" data-testid="editor-ir-note">
+              只读 IR 已移至右侧 Inspector 常驻显示。
+            </div>
+          }
+        />
+      }
+      inspector={
+        <>
+          <ParamBrowser
+            client={getSharedClient()}
+            status={binding.status}
+            selected={selectedPort}
+            onBind={handleBind}
+            onUnbind={handleUnbind}
+            onTypeReject={handleTypeReject}
+          />
+          {irPanel}
+        </>
+      }
+      bottom={<BottomPanel />}
+      status={
+        <StatusBar
+          rosStatus={STATUS_TEXT[binding.status]}
+          canvasStatus={ready ? '就绪' : message}
+          workspace={activeWorkspace?.label ?? '—'}
+          nodeCount={graphCounts.nodes}
+          edgeCount={graphCounts.edges}
+        />
+      }
+    >
+      {toast}
+    </AppShell>
   );
 }

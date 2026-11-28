@@ -344,8 +344,8 @@ export class ParamBindingController {
     const writeSeqAtRequest = entry.writeSeq;
     const lastKnownGoodAtRequest = entry.lastKnownGood;
     const ref = entry.definition.ref;
-    // activation 成功且结果不过期时才建订阅/warmup：stale 时退出本次 activation，
-    // 否则迟到的 getParam 回声会借新开的 warmup 窗口覆盖用户值。
+    // 订阅在 getParam 完成后建立；stale 结果只跳过写控件，不跳过订阅，
+    // 否则用户写入后外部 ROS 变化永远收不到，5s 对账也因 active=false 停摆。
     void this.client.getParam(ref).then(
       (result) => {
         if (this.disposed || this.entries.get(entry.key) !== entry) return;
@@ -354,7 +354,9 @@ export class ParamBindingController {
         if (
           this.isStaleGetParamResult(entry, writeSeqAtRequest, lastKnownGoodAtRequest, result.value)
         ) {
-          entry.active = false;
+          // 迟到的初值不写控件，但 binding 必须继续存在：否则用户写成功后
+          // 外部 ROS 变化收不到，5s 对账也因 active=false 停摆。
+          this.armInitialSubscription(entry, token, ref);
           return;
         }
         if (!matchesBindingType(result.value, entry.definition.valueType)) {
@@ -390,7 +392,7 @@ export class ParamBindingController {
     );
   }
 
-  /** activation 结果有效时建立首帧订阅与一次性补拉；stale/failed 激活不调用。 */
+  /** getParam 返回后建立首帧订阅与一次性补拉；stale 结果也订阅，只是不把旧值写回控件。 */
   private armInitialSubscription(
     entry: Entry,
     token: number,

@@ -449,31 +449,51 @@ describe('getParam 初值守卫（activate / refresh / warmup）', () => {
     controller.dispose();
   });
 
-  it('stale activate 不建订阅：旧初值回声不能覆盖用户写入', async () => {
+  it('stale activate 保留订阅：旧初值不回退用户值，外部新事件仍生效', async () => {
     vi.useFakeTimers();
+    let now = 1_000;
     const f = fakeDeferredClient(1);
     f.deferGetParam();
     const c = fakeControl('Gain', 'gain');
-    const controller = new ParamBindingController({ client: f.client, onError: () => undefined });
+    const controller = new ParamBindingController({
+      client: f.client,
+      onError: () => undefined,
+      now: () => now,
+    });
     controller.register('Gain', 'gain', c.control);
     await f.client.connect();
     await flush();
 
     controller.onControlChange('Gain', 'gain', 9);
     await flush();
-    // 用户写成功后迟到的旧初值判定 stale，本次 activation 直接结束。
+    // 用户写成功后迟到的旧初值判定 stale：只跳过写控件，不跳过订阅。
     f.requests[0]?.(1);
     await flush();
     expect(c.values).toEqual([]);
     expect(f.setCalls).toEqual([{ name: '/rosui_demo:gain', value: 9 }]);
-    expect(f.listenerCount('/rosui_demo:gain')).toBe(0);
+    expect(f.listenerCount('/rosui_demo:gain')).toBe(1);
 
-    // stale activation 不能再开 warmup 窗口：后续 emit 旧值也不会覆盖用户值。
+    // stale activation 仍开正常 warmup 窗口：窗口内旧值经权威值补拉后被 stale 守卫拦下。
     f.emit('/rosui_demo:gain', 1);
-    await vi.advanceTimersByTimeAsync(INITIAL_EVENT_WINDOW_MS + RECONCILE_INTERVAL_MS);
+    await flush();
+    expect(f.getParamCalls()).toBe(2);
+    f.requests[1]?.(1);
     await flush();
     expect(c.values).toEqual([]);
+
+    // 越过首帧窗口后，外部 ROS 新值能正常同步到控件。
+    now += INITIAL_EVENT_WINDOW_MS + 1;
+    f.emit('/rosui_demo:gain', 4.25);
+    await flush();
+    expect(c.values.at(-1)).toEqual({ value: 4.25, origin: 'ros' });
     expect(f.setCalls).toEqual([{ name: '/rosui_demo:gain', value: 9 }]);
+    expect(f.listenerCount('/rosui_demo:gain')).toBe(1);
+
+    // 5s 对账继续运行且不会回退用户值（权威值仍是旧值 1）。
+    await vi.advanceTimersByTimeAsync(RECONCILE_INTERVAL_MS);
+    await flush();
+    expect(f.getParamCalls()).toBe(4);
+    expect(c.values.at(-1)).toEqual({ value: 4.25, origin: 'ros' });
     controller.dispose();
   });
 });

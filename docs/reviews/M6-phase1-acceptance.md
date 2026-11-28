@@ -33,13 +33,13 @@
 |---|---|
 | `corepack pnpm build` | exit 0；`dist/assets/index--CY5yonG.js 470.46 kB │ gzip: 140.29 kB` |
 | `corepack pnpm check` | exit 0 |
-| `corepack pnpm -w exec vitest --run apps/web/src packages/ir` | 10 files / 61 passed |
-| 全量 e2e | 57 tests；55 passed + 2 skipped（perf 默认跳过）；`2 skipped / 55 passed (2.2m)`，`E2E=0` |
+| `corepack pnpm -w exec vitest --run apps/web/src packages/ir` | 10 files / 65 passed |
+| 全量 e2e | 58 tests；56 passed + 2 skipped（perf 默认跳过）；`2 skipped / 56 passed (2.3m)`，`E2E=0` |
 | AC-1 | 修复后全量通过；单跑曾 `1 passed (18.8s)` |
-| `ROSUI_PERF=1 ... e2e/perf.spec.ts` | 2 passed；full 669.3ms / placeholder 274.2ms，dragAvg 0.015/0.0125 |
+| `ROSUI_PERF=1 ... e2e/perf.spec.ts` | 2 passed；full 724.9ms / placeholder 280.2ms，dragAvg 0.015/0.015 |
 | `git diff --check` | exit 0 |
 
-说明：全量 e2e 日志 `/tmp/m6-full-final.log` 末尾为 `2 skipped / 55 passed (2.2m)`；端口关闭、无 Playwright/Vite/ROS 残留。此前父进程被 harness SIGKILL 时曾出现孤儿完成日志，最终轮已在干净环境独立跑通。
+说明：全量 e2e 日志 `/tmp/m6-full-final.log` 末尾为 `2 skipped / 56 passed (2.3m)`；端口关闭、无 Playwright/Vite/ROS 残留。此前父进程被 harness SIGKILL 时曾出现孤儿完成日志，最终轮已在干净环境独立跑通。
 
 ## 4. 已知限制 / 后续 Phase
 

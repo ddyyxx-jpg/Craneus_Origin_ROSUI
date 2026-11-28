@@ -17,82 +17,138 @@ function readGraph(page: import('@playwright/test').Page) {
   });
 }
 
-/** 面板与画布几何：新增节点必须整框落在 .canvas 内，且中心命中节点自身。 */
-async function expectNewNodeVisible(page: Page, addTestId: string): Promise<void> {
-  const before = await page.evaluate(() => {
+interface NodeIdsResult {
+  ids: string[];
+  count: number;
+}
+
+async function nodeIds(page: Page): Promise<NodeIdsResult> {
+  return page.evaluate(() => {
     const handle = (
-      window as unknown as {
-        __rosui?: { getSelectedNodeIds: () => string[]; editor: { getNodes: () => unknown[] } };
-      }
+      window as unknown as { __rosui?: { editor: { getNodes: () => { id: string }[] } } }
     ).__rosui;
     if (!handle) throw new Error('window.__rosui 未挂载');
-    return { ids: handle.getSelectedNodeIds(), count: handle.editor.getNodes().length };
+    const ids = handle.editor.getNodes().map((node) => node.id);
+    return { ids, count: ids.length };
   });
+}
+
+interface NewNodeGeometry {
+  nodeId: string;
+  inside: boolean;
+  centerVisible: boolean;
+  overlap: string | null;
+  rect: { left: number; top: number; right: number; bottom: number };
+  canvas: { left: number; top: number; right: number; bottom: number };
+  hitTag: string;
+  hitClass: string;
+}
+
+/** 新增节点：id 差集取全量节点（不能用视觉选中集合），整框在画布内、不覆盖旧节点且中心可交互。 */
+async function expectNewNodeVisible(page: Page, addTestId: string): Promise<string> {
+  const before = await nodeIds(page);
 
   await page.getByTestId(addTestId).click();
   await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const handle = (
-            window as unknown as { __rosui?: { editor: { getNodes: () => unknown[] } } }
-          ).__rosui;
-          return handle?.editor.getNodes().length ?? -1;
-        }),
-      { timeout: 10_000 },
-    )
+    .poll(() => nodeIds(page).then((result) => result.count), { timeout: 10_000 })
     .toBe(before.count + 1);
 
-  const geometry = await page.evaluate((previousIds) => {
-    const canvas = document.querySelector('.canvas');
-    const handle = (
-      window as unknown as {
-        __rosui?: { getSelectedNodeIds: () => string[]; editor: { getNodes: () => unknown[] } };
-      }
-    ).__rosui;
-    if (!canvas || !handle) throw new Error('canvas 或 __rosui 不存在');
-    const canvasRect = canvas.getBoundingClientRect();
-    const nodes = Array.from(document.querySelectorAll('[data-testid="node"]'));
-    const node = nodes.find((element) => {
-      const id = element.getAttribute('data-node-id');
-      return id && !previousIds.includes(id);
-    });
-    if (!node) throw new Error('新增节点未渲染');
-    const rect = node.getBoundingClientRect();
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 2;
-    const hit = document.elementFromPoint(centerX, centerY);
-    return {
-      nodeId: node.getAttribute('data-node-id'),
-      inside:
-        rect.left >= canvasRect.left &&
-        rect.top >= canvasRect.top &&
-        rect.right <= canvasRect.right &&
-        rect.bottom <= canvasRect.bottom,
-      rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
-      canvas: {
-        left: canvasRect.left,
-        top: canvasRect.top,
-        right: canvasRect.right,
-        bottom: canvasRect.bottom,
-      },
-      hitIsNode: Boolean(hit && (node.contains(hit) || hit.contains(node))),
-      hitTag: hit?.tagName ?? '',
-      hitClass: hit instanceof Element ? hit.className : '',
-    };
-  }, before.ids);
+  const after = await nodeIds(page);
+  const newIds = after.ids.filter((id) => !before.ids.includes(id));
+  expect(newIds, `点击 ${addTestId} 后应恰好新增 1 个节点`).toHaveLength(1);
+  const newId = newIds[0];
+  if (!newId) throw new Error('新增节点 id 不存在');
+
+  const geometry = await page.evaluate(
+    ({ previousIds, newId }: { previousIds: string[]; newId: string }) => {
+      const canvas = document.querySelector('.canvas');
+      if (!canvas) throw new Error('.canvas 不存在');
+      const canvasRect = canvas.getBoundingClientRect();
+      const elements = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-node-id]'),
+      ).filter((element) =>
+        element.matches('[data-testid="node"], [data-testid="node-lod"], .node-shell'),
+      );
+      const node = elements.find((element) => element.getAttribute('data-node-id') === newId);
+      const oldNodes = elements.filter(
+        (element) => {
+          const id = element.getAttribute('data-node-id');
+          return id !== null && previousIds.includes(id);
+        },
+      );
+      if (!node) throw new Error(`新增节点 ${newId} 未渲染`);
+      const rect = node.getBoundingClientRect();
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(centerX, centerY);
+      const overlaps = oldNodes
+        .map((element) => ({ id: element.getAttribute('data-node-id'), box: element.getBoundingClientRect() }))
+        .filter(
+          ({ box }) =>
+            rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top,
+        )
+        .map(({ id }) => id);
+      return {
+        nodeId: newId,
+        inside:
+          rect.left >= canvasRect.left &&
+          rect.top >= canvasRect.top &&
+          rect.right <= canvasRect.right &&
+          rect.bottom <= canvasRect.bottom,
+        centerVisible: centerX >= canvasRect.left && centerX <= canvasRect.right && centerY >= canvasRect.top && centerY <= canvasRect.bottom,
+        overlap: overlaps.length > 0 ? overlaps.join(',') : null,
+        rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+        canvas: {
+          left: canvasRect.left,
+          top: canvasRect.top,
+          right: canvasRect.right,
+          bottom: canvasRect.bottom,
+        },
+        hitIsNode: Boolean(hit && (node.contains(hit) || hit.contains(node))),
+        hitTag: hit?.tagName ?? '',
+        hitClass: hit instanceof Element ? String(hit.className) : '',
+      } satisfies NewNodeGeometry;
+    },
+    { previousIds: before.ids, newId },
+  );
 
   expect(geometry.inside, `node rect ${JSON.stringify(geometry.rect)} outside ${JSON.stringify(geometry.canvas)}`).toBe(true);
+  expect(geometry.centerVisible, `node center outside canvas: ${JSON.stringify(geometry.rect)}`).toBe(true);
+  expect(geometry.overlap, `节点 ${geometry.nodeId} 覆盖了已有节点 ${geometry.overlap ?? ''}`).toBeNull();
   expect(
     geometry.hitIsNode,
     `center hit ${geometry.hitTag}.${geometry.hitClass}, expected node ${geometry.nodeId}`,
   ).toBe(true);
+  return newId;
 }
 
-test('1280×720 新增 Gain / Script 节点完整落在画布可视区', async ({ page }) => {
+test('1280×720 四类新增节点完整可见且不覆盖旧节点', async ({ page }) => {
   await ready(page);
-  await expectNewNodeVisible(page, 'add-gain');
-  await expectNewNodeVisible(page, 'add-script');
+  await expect(page.locator('[data-testid="node"]')).toHaveCount(5);
+
+  const created: string[] = [];
+  for (const testId of ['add-gain', 'add-pose', 'add-inspector', 'add-script']) {
+    created.push(await expectNewNodeVisible(page, testId));
+  }
+
+  await expect(page.getByTestId('editor-tab-graph')).toHaveAttribute('aria-selected', 'true');
+  await page.getByTestId('editor-tab-ir').click();
+  await expect(page.getByTestId('editor-tab-ir')).toHaveAttribute('aria-selected', 'true');
+  const graph = await readGraph(page);
+  expect(graph.nodes).toHaveLength(9);
+  await page.getByTestId('editor-tab-graph').click();
+  await expect(page.getByTestId('editor-tab-graph')).toHaveAttribute('aria-selected', 'true');
+  for (const id of created) {
+    const node = page.locator(`[data-testid="node"][data-node-id="${id}"]`);
+    await expect(node).toHaveCount(1);
+    await expect(node.locator('.title')).toHaveText(/Gain|Pose|Inspector|Script/);
+    const box = await node.boundingBox();
+    expect(box, `节点 ${id} 切换 tab 后应有可交互尺寸`).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(0);
+    expect(box!.height).toBeGreaterThan(0);
+  }
+  expect((await nodeIds(page)).count).toBe(9);
+  expect(new Set(created).size).toBe(4);
 });
 
 test.describe('M6 Phase 1 UI Shell', () => {

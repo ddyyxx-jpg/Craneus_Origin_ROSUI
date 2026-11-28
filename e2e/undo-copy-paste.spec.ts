@@ -70,6 +70,60 @@ async function expectNoToast(page: Page): Promise<void> {
   await expect(page.getByTestId('ros-toast')).toHaveCount(0);
 }
 
+test('加载前 file.text() 窗口内 Ctrl+Z 不会静默取消加载', async ({ page }) => {
+  await ready(page);
+  const origin = await readGraph(page);
+  expect(origin.nodes).toHaveLength(5);
+
+  const loaded = {
+    version: 1,
+    nodes: Array.from({ length: 12 }, (_, index) => ({
+      id: `early-undo-${index}`,
+      type: 'Gain',
+      position: { x: 80 + (index % 4) * 200, y: 80 + Math.floor(index / 4) * 130 },
+      params: {
+        gain: {
+          node: `early-undo-${index}`,
+          param: 'gain',
+          valueType: 'double',
+          mode: 'static',
+          widget: 'number',
+          value: index + 1,
+        },
+      },
+    })),
+    edges: [],
+  };
+  const path = '/tmp/undo-before-parse.rosui.json';
+  await writeFile(path, JSON.stringify(loaded, null, 2));
+
+  // 拖住 File.text()：确保 setInputFiles 之后 60ms 的 Ctrl+Z 落在校验完成、JSON.parse 之前的窗口。
+  await page.evaluate(() => {
+    const original = File.prototype.text;
+    File.prototype.text = function (this: File): Promise<string> {
+      const result = original.call(this);
+      return new Promise<string>((resolve, reject) => {
+        window.setTimeout(() => {
+          result.then(resolve, reject);
+        }, 500);
+      });
+    };
+  });
+
+  await page.getByTestId('load-graph-input').setInputFiles(path);
+  await page.waitForTimeout(60);
+  await page.keyboard.press('Control+z');
+
+  await expect.poll(() => graphCounts(page).then((counts) => counts.nodes), { timeout: 10_000 }).toBe(12);
+  await page.waitForTimeout(100);
+  const after = await readGraph(page);
+  expect(after.nodes).toHaveLength(12);
+  expect(after.nodes.map((node) => node.id)).toEqual(loaded.nodes.map((node) => node.id));
+  expect(after.nodes.some((node) => origin.nodes.some((old) => old.id === node.id))).toBe(false);
+  expect((await history(page)).undo).toBeGreaterThanOrEqual(1);
+  await expectNoToast(page);
+});
+
 test('加载期间 Ctrl+Z 不会静默取消加载', async ({ page }) => {
   await ready(page);
   const origin = await readGraph(page);

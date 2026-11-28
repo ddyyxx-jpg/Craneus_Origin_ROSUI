@@ -426,7 +426,6 @@ export function App() {
     async (editorHandle: EditorHandle, ir: unknown, restoreSnapshot: boolean): Promise<boolean> => {
       const before = restoreSnapshot ? serializeGraph(editorHandle) : null;
       let cleared = false;
-      loadInFlightRef.current = true;
       restoringRef.current = true;
       if (autoCommitTimerRef.current !== undefined) {
         window.clearTimeout(autoCommitTimerRef.current);
@@ -475,7 +474,6 @@ export function App() {
         return false;
       } finally {
         restoringRef.current = false;
-        loadInFlightRef.current = false;
       }
     },
     [
@@ -491,7 +489,10 @@ export function App() {
   const handleLoadGraph = useCallback(
     async (file: File): Promise<void> => {
       const editorHandle = handleRef.current;
-      if (!editorHandle) return;
+      // 校验文件前就占位：file.text()/JSON.parse() 窗口内 Ctrl+Z 也必须被静默忽略，
+      // 否则解析完成后旧 undo 栈会把刚加载的图替换掉。
+      if (!editorHandle || loadInFlightRef.current) return;
+      loadInFlightRef.current = true;
       try {
         // 扩展名校验按用户选中的文件名做；Playwright 可能传入无扩展名的下载临时文件，
         // 此时由后续 JSON.parse + parseGraph 做内容校验，不靠文件名放行/拒绝。
@@ -515,6 +516,8 @@ export function App() {
         await loadGraphInternal(editorHandle, ir, true);
       } catch (error: unknown) {
         pushToast({ kind: 'load', reason: error instanceof Error ? error.message : String(error) });
+      } finally {
+        loadInFlightRef.current = false;
       }
     },
     [loadGraphInternal, pushToast],
@@ -711,61 +714,58 @@ export function App() {
 
   const addNodePosition = useCallback((width: number, height: number) => {
     const editorHandle = handleRef.current;
-    if (!editorHandle) return null;
     const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect || rect.width === 0 || rect.height === 0) return null;
-    const transform = editorHandle.area.area.transform;
-    // 节点 DOM 以左上定位；保留 24px 边距，保证整框落在当前视口内。
-    const minX = (24 - transform.x) / transform.k;
-    const minY = (24 - transform.y) / transform.k;
-    const maxX = (rect.width - 24 - transform.x) / transform.k - width;
-    const maxY = (rect.height - 24 - transform.y) / transform.k - height;
-    if (maxX < minX || maxY < minY) return null;
-    const clamp = (value: number, min: number, max: number) =>
-      Math.max(min, Math.min(value, Math.max(min, max)));
-    // 候选点是 client 坐标，必须先减 canvas 原点再减 area transform。
-    const graphX = (clientX: number) => (clientX - rect.left - transform.x) / transform.k;
-    const graphY = (clientY: number) => (clientY - rect.top - transform.y) / transform.k;
+    if (!editorHandle || !rect || rect.width === 0 || rect.height === 0) return null;
+    const area = editorHandle.area.area;
+    const transform = area.transform;
+    const k = transform.k;
+    // 视口在图坐标下的可用范围（保留 24px 屏幕边距），保证新节点整框可见。
+    const viewLeft = (24 - transform.x) / k;
+    const viewTop = (24 - transform.y) / k;
+    const viewRight = (rect.width - 24 - transform.x) / k;
+    const viewBottom = (rect.height - 24 - transform.y) / k;
+    if (viewRight < viewLeft || viewBottom < viewTop) return null;
 
-    // 用已有节点的屏幕 rect 做占用检测；自由画布上从左上起按 24px 阶梯找第一个不重叠空位。
-    const occupied = Array.from(document.querySelectorAll('[data-testid="node"], [data-testid="node-lod"]'))
+    // 占用盒取真实节点 DOM rect 反推的图坐标；只认带 data-node-id 的节点根节点，避免子节点重复计入。
+    const occupied = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-node-id]'),
+    )
+      .filter((element) => element.style.position === 'absolute')
       .map((element) => element.getBoundingClientRect())
-      .filter((box) => box.width > 0 && box.height > 0);
-    const nodeWidth = width * transform.k;
-    const nodeHeight = height * transform.k;
-    const overlaps = (left: number, top: number): boolean =>
+      .filter((box) => box.width > 0 && box.height > 0)
+      .map((box) => ({
+        left: (box.left - rect.left - transform.x) / k,
+        right: (box.right - rect.left - transform.x) / k,
+        top: (box.top - rect.top - transform.y) / k,
+        bottom: (box.bottom - rect.top - transform.y) / k,
+      }));
+    const gap = 8 / k;
+    const overlaps = (x: number, y: number): boolean =>
       occupied.some(
         (box) =>
-          left < box.right + 8 &&
-          left + nodeWidth + 8 > box.left &&
-          top < box.bottom + 8 &&
-          top + nodeHeight + 8 > box.top,
+          x < box.right + gap &&
+          x + width + gap > box.left &&
+          y < box.bottom + gap &&
+          y + height + gap > box.top,
       );
-    const left = rect.left + 24;
-    const top = rect.top + 24;
-    const step = 24;
-    const columns = Math.max(1, Math.floor((rect.width - 48 - nodeWidth) / step) + 1);
-    const rows = Math.max(1, Math.floor((rect.height - 48 - nodeHeight) / step) + 1);
-    for (let row = 0; row < rows; row += 1) {
-      for (let column = 0; column < columns; column += 1) {
-        const candidateLeft = left + column * step;
-        const candidateTop = top + row * step;
-        if (candidateLeft + nodeWidth > rect.right - 24) continue;
-        if (candidateTop + nodeHeight > rect.bottom - 24) continue;
-        if (overlaps(candidateLeft, candidateTop)) continue;
-        return { x: graphX(candidateLeft), y: graphY(candidateTop) };
+
+    // 16px 屏幕步长保持自由画布手感，不引入网格吸附/自动布局。
+    const step = 16 / k;
+    for (let y = viewTop; y <= viewBottom - height; y += step) {
+      for (let x = viewLeft; x <= viewRight - width; x += step) {
+        if (!overlaps(x, y)) return { x, y };
       }
     }
 
-    // 视口被占满时退回中心附近阶梯偏移，仍保证节点整框在可视区域内。
-    const centerX = (rect.width / 2 - transform.x) / transform.k;
-    const centerY = (rect.height / 2 - transform.y) / transform.k;
-    const count = editorHandle.editor.getNodes().length;
-    const staircase = (count % 4) * 24;
-    return {
-      x: clamp(centerX - width / 2 + staircase, minX, maxX),
-      y: clamp(centerY - height / 2 + staircase, minY, maxY),
-    };
+    // 当前视口被占满：退到所有旧节点右侧的空图区，并平移画布把它带入视口。
+    // 只改视口 transform，不改任何节点图坐标，因此不涉及布局持久化。
+    const maxRight = occupied.reduce((max, box) => Math.max(max, box.right), viewLeft);
+    const fallbackX = maxRight + 24 / k;
+    const fallbackY = viewTop;
+    // 兜底点同样做占用检测，绝不允许覆盖已有节点。
+    if (overlaps(fallbackX, fallbackY)) return null;
+    void area.translate(24 - fallbackX * k, 24 - fallbackY * k);
+    return { x: fallbackX, y: fallbackY };
   }, []);
 
   const toolbar = (

@@ -19,17 +19,18 @@ test.afterAll(() => {
 test('Inspector panel lists bound ports and follows ROS value changes', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByTestId('canvas-status')).toHaveAttribute('data-state', 'ready', { timeout: 20_000 });
-  await page.getByTestId('add-inspector').click();
-  const panel = page.getByTestId('inspector-panel');
-  await expect(panel).toBeVisible();
-  await expect(panel).toHaveCSS('max-height', '160px');
-
   await page.getByTestId('ros-connect').click();
   await expect(page.getByTestId('ros-status')).toHaveAttribute('data-status', 'connected', { timeout: 20_000 });
 
   // Gain is statically bound in M2; Inspector lists runtime bindings, so bind one via UI first.
   const gainNode = page.locator('[data-testid="node"]').filter({ has: page.locator('.title:text-is("Gain")') }).first();
   await gainNode.locator('.title').click();
+
+  await page.getByTestId('add-inspector').click();
+  const panel = page.getByTestId('inspector-panel');
+  await expect(panel).toBeVisible();
+  await expect(panel).toHaveCSS('max-height', '160px');
+
   await openParamBrowser(page);
   await page.locator('[data-testid="bind-param"][data-param="/rosui_demo:gain"]').click();
   await expect(panel.getByTestId('inspector-row')).toContainText('Gain.gain');

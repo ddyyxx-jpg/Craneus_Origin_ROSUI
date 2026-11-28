@@ -1,9 +1,50 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 let stack: ChildProcess | null = null;
+
+/** detached spawn 在 Linux 上 setsid() 成新进程组；记录 leader 的 /proc starttime 防 PID 复用误杀。 */
+export interface DetachedGroup {
+  readonly pid: number;
+  readonly startTime: string;
+}
+
+function readProcStartTime(pid: number): string {
+  const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+  const end = stat.lastIndexOf(')');
+  if (end < 0) throw new Error(`无法解析 /proc/${pid}/stat`);
+  const fields = stat.slice(end + 2).trim().split(/\s+/);
+  const startTime = fields[19]; // field 22：state 是 field 3，故 starttime 在索引 19。
+  if (!startTime) throw new Error(`无法读取 /proc/${pid}/stat 的 starttime`);
+  return startTime;
+}
+
+export function captureDetachedGroup(proc: ChildProcess): DetachedGroup {
+  const pid = proc.pid;
+  if (pid === undefined) throw new Error('detached 进程没有 PID');
+  return { pid, startTime: readProcStartTime(pid) };
+}
+
+export function killDetachedGroup(
+  group: DetachedGroup,
+  signal: 'SIGKILL' | 'SIGTERM' = 'SIGKILL',
+): void {
+  let currentStartTime: string | undefined;
+  try {
+    currentStartTime = readProcStartTime(group.pid);
+  } catch {
+    // leader 已退出但同一进程组可能还有 rosapi 等子进程；PGID 未释放时仍可整组 kill。
+  }
+  if (currentStartTime !== undefined && currentStartTime !== group.startTime) return;
+  try {
+    process.kill(-group.pid, signal);
+  } catch {
+    // 进程组已退出。
+  }
+}
 
 const ROS_ENV = {
   ...process.env,
@@ -54,18 +95,8 @@ async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs: numbe
 
 /** 起 rosbridge + demo 节点（若已在跑则复用）；返回清理函数。 */
 export async function startDemoStack(): Promise<() => void> {
-  if (!(await portOpen())) {
-    stack = spawn(path.join(ROOT, 'scripts/demo-stack.sh'), [], {
-      cwd: ROOT,
-      env: ROS_ENV,
-      detached: true,
-      stdio: 'ignore',
-    });
-    stack.unref();
-    await waitFor(portOpen, 60_000);
-  } else if (ros2('ros2 node list').includes('/rosui_demo')) {
-    return () => undefined; // 外部已经起好了，不归我们清理
-  }
+  let group: DetachedGroup | null = null;
+  let rosapiGroup: DetachedGroup | null = null;
 
   /** 每次栈就绪后把 demo 参数复位，避免上一个 spec / 上一次运行留下的值污染断言。 */
   const resetDemoParams = (): void => {
@@ -75,14 +106,57 @@ export async function startDemoStack(): Promise<() => void> {
     ros2('ros2 param set /rosui_demo pose "[2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0]"');
   };
 
-  const hasNode = () => {
+  /** 用真实 get 服务判定节点活着；`ros2 node list` / `param list` 会短暂命中已退出节点的陈旧 DDS 发现记录。 */
+  const hasNode = (): boolean => {
     try {
-      return ros2('ros2 param list /rosui_demo').includes('gain');
+      return ros2('timeout 5 ros2 param get /rosui_demo gain').includes('Double value is:');
     } catch {
       return false;
     }
   };
-  if (!hasNode() && !stack) {
+
+  /**
+   * rosapi 是 rosbridge 的参数/图服务入口；AC-4 重启 rosbridge 或复用外部 9090 时，
+   * 9090 可能已经可连但 rosapi 还没就绪。只看 hasNode 会过早复用，导致后续 ParamBrowser
+   * 的 `/rosapi/get_param_names` 直接超时。
+   */
+  const hasRosapi = (): boolean => {
+    try {
+      return ros2('timeout 5 ros2 service list').includes('/rosapi/get_param_names');
+    } catch {
+      return false;
+    }
+  };
+
+  const startRosapi = (): void => {
+    if (rosapiGroup) return;
+    const proc = spawn(
+      'bash',
+      ['-lc', 'set +u; source /opt/ros/jazzy/setup.bash; exec ros2 run rosapi rosapi_node'],
+      {
+        cwd: ROOT,
+        env: ROS_ENV,
+        detached: true,
+        stdio: 'ignore',
+      },
+    );
+    proc.unref();
+    rosapiGroup = captureDetachedGroup(proc);
+  };
+
+  const ensureRosapi = async (): Promise<void> => {
+    try {
+      await waitFor(hasRosapi, 10_000);
+      return;
+    } catch {
+      // 外部 9090 只有 rosbridge、没有 rosapi：补起一个 rosapi 节点。
+      startRosapi();
+      await waitFor(hasRosapi, 60_000);
+    }
+  };
+
+  const portAvailable = await portOpen();
+  if (!portAvailable) {
     stack = spawn(path.join(ROOT, 'scripts/demo-stack.sh'), [], {
       cwd: ROOT,
       env: ROS_ENV,
@@ -90,17 +164,36 @@ export async function startDemoStack(): Promise<() => void> {
       stdio: 'ignore',
     });
     stack.unref();
+    group = captureDetachedGroup(stack);
+    await waitFor(portOpen, 60_000);
+  } else if (hasNode()) {
+    // 外部栈已完整可用：不归我们清理，但仍复位参数，避免上个 spec 的值串味。
+    await ensureRosapi();
+    resetDemoParams();
+    return () => {
+      if (rosapiGroup) killDetachedGroup(rosapiGroup);
+      rosapiGroup = null;
+    };
+  } else {
+    // 9090 可能来自残留 rosbridge，而参数服务已失联：补起 demo 节点（脚本会复用已监听的 rosbridge）。
+    stack = spawn(path.join(ROOT, 'scripts/demo-stack.sh'), [], {
+      cwd: ROOT,
+      env: ROS_ENV,
+      detached: true,
+      stdio: 'ignore',
+    });
+    stack.unref();
+    group = captureDetachedGroup(stack);
   }
   await waitFor(hasNode, 60_000);
+  await ensureRosapi();
   resetDemoParams();
 
   return () => {
-    if (!stack?.pid) return;
-    try {
-      process.kill(-stack.pid, 'SIGTERM');
-    } catch {
-      /* 已退出 */
-    }
+    if (group) killDetachedGroup(group);
+    if (rosapiGroup) killDetachedGroup(rosapiGroup);
+    group = null;
+    rosapiGroup = null;
     stack = null;
   };
 }
@@ -120,14 +213,9 @@ export function startLateParamNode(): { nodeName: string; stop: () => void } {
     },
   );
   proc.unref();
+  const lateGroup = captureDetachedGroup(proc);
   return {
     nodeName,
-    stop: () => {
-      try {
-        process.kill(-proc.pid!, 'SIGTERM');
-      } catch {
-        // 已经退出了
-      }
-    },
+    stop: () => killDetachedGroup(lateGroup, 'SIGTERM'),
   };
 }

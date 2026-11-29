@@ -4,6 +4,8 @@ import { listRuntimeBindings, type ParamBindingDefinition } from '../binding/bin
 import { getSharedClient } from '../ros';
 import { InspectorNode, ScriptNode } from './nodes';
 import { classicNodeRenderer, withCustomNodeLod, withNodeLod } from './LodNode';
+import { customNodeWithParams, customNodeWithParamsOnly } from '../paramNodes/renderers';
+import { ParamGroupNode, ParamValueNode } from '../paramNodes/nodes';
 
 /** T-032：脚本失焦 / Ctrl+Enter 执行后作为一个提交边界。 */
 const SCRIPT_COMMIT_EVENT = 'rosui:script-committed';
@@ -182,11 +184,14 @@ export function ScriptNodeComponent({
   );
 }
 
-/** Preset customize.node: only Inspector/Script use custom rendering; others stay classic. */
+/** Preset customize.node: Inspector/Script/Param* 使用自定义渲染，其余保持 classic。 */
 export function customNode(
   data: { payload: unknown },
 ): ((props: { data: unknown; emit: RenderEmit<ClassicScheme> }) => ReactElement) | null {
   const payload = data.payload;
+  if (payload instanceof ParamValueNode || payload instanceof ParamGroupNode) {
+    return customNodeWithParamsOnly(data);
+  }
   if (payload instanceof InspectorNode) {
     return withCustomNodeLod((props) => (
       <InspectorNodeComponent data={props.data as unknown as InspectorNode} />
@@ -198,6 +203,9 @@ export function customNode(
     )) as (props: { data: unknown; emit: RenderEmit<ClassicScheme> }) => ReactElement;
   }
   // Preset does NOT fall back when customize.node returns null — must return classic Node.
+  // 附着了 ParamConsumer 的旧节点在此追加可折叠清单，仍复用 classic 的 LOD 几何。
+  const withConsumer = customNodeWithParams(data, classicNodeRenderer);
+  if (withConsumer) return withConsumer;
   return withNodeLod(classicNodeRenderer) as (
     props: { data: unknown; emit: RenderEmit<ClassicScheme> },
   ) => ReactElement;

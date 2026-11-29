@@ -58,6 +58,11 @@ export function createControlAdapter(options: ControlAdapterOptions): BoundContr
       return (control as RosuiControl & { value?: ParamValue }).value ?? null;
     },
     setValue(value: ParamValue, _origin: WriteOrigin) {
+      // 值没变时不能 bump version：React 控件会据此把用户尚未 blur 提交的
+      // 本地文本重置回 model.text（AC-1：fill 3.5 被 init 1.0 回滚成 1）。
+      // 同值 init/ros/rollback 对 IR 也没有新信息，直接跳过。
+      const current = (control as RosuiControl & { value?: unknown }).value;
+      if (sameControlValue(current, value)) return;
       beginProgrammaticWrite(control);
       try {
         applyControlValue(control, value);
@@ -79,6 +84,13 @@ export function createControlAdapter(options: ControlAdapterOptions): BoundContr
       setControlReadonly(control, readonly);
     },
   };
+}
+
+function sameControlValue(current: unknown, next: ParamValue): boolean {
+  if (Array.isArray(current) && Array.isArray(next)) {
+    return current.length === next.length && current.every((value, index) => value === next[index]);
+  }
+  return Object.is(current, next);
 }
 
 function applyControlValue(control: RosuiControl, value: ParamValue): void {

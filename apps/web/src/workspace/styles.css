@@ -1,0 +1,21 @@
+/* M6 Phase 2-M1 workspace UI; kept out of global styles.css per WS-B write scope. */
+.workspace-status { font-size: 11px; color: #8ec7ff; }
+.workspace-status[data-state='error'] { color: #ff6b6b; }
+.workspace-status[data-state='ready'] { color: #9ee9a4; }
+.workspace-scan-detail { font-size: 10px; opacity: 0.8; overflow-wrap: anywhere; }
+.workspace-group { padding: 0 12px 4px; }
+.workspace-group-title { padding: 4px 0; color: #9aa4b2; font-size: 10px; }
+.workspace-row { padding: 4px 2px; font-size: 11px; border-bottom: 1px solid #262630; }
+.workspace-row-name { color: #8ec7ff; }
+.workspace-row-meta { color: #888; }
+.workspace-row button {
+  margin-left: 6px;
+  padding: 2px 6px;
+  font-size: 10px;
+  color: #8ec7ff;
+  background: transparent;
+  border: 1px solid #2d6cdf;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.workspace-empty { padding: 4px 12px; color: #777; }

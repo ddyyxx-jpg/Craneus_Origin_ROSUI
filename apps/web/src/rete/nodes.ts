@@ -11,6 +11,7 @@ import {
   type RosuiControl,
 } from '../controls';
 import { runtimeBindingFor } from '../binding/bindings';
+import { ParamGroupNode, ParamValueNode, type ParamNodeOptions } from '../paramNodes/nodes';
 
 export interface NodeSpec {
   type: string;
@@ -353,9 +354,48 @@ export const NODE_REGISTRY = {
     valueType: 'double',
     initial: 1,
   },
+  // M6 Phase 2-M1：参数节点只登记为可显式添加的 kind，不进入默认画布。
+  paramValue: {
+    type: 'ParamValue',
+    label: 'ParamValue',
+    inputKey: 'source',
+    inputLabel: 'source',
+    widget: 'json',
+    valueType: 'string',
+    initial: '',
+  },
+  paramGroup: {
+    type: 'ParamGroup',
+    label: 'ParamGroup',
+    inputKey: 'group',
+    inputLabel: 'group',
+    widget: 'json',
+    valueType: 'string',
+    initial: '',
+  },
 } as const satisfies Record<string, NodeSpec>;
 
 export type NodeKind = keyof typeof NODE_REGISTRY;
+
+export type ParamNodeFactoryOptions = ParamNodeOptions;
+
+/** 构造参数节点的空占位；实际来源 DTO 由 applyParamBinding(loadGraph) 还原。 */
+function emptyParamNode(kind: 'paramValue' | 'paramGroup'): RosuiNode {
+  if (kind === 'paramValue') {
+    return new ParamValueNode(
+      {
+        filePath: '(未指定)',
+        line: 1,
+        column: 1,
+        keyPath: '(未指定)',
+        valueType: 'unknown',
+        value: null,
+      },
+      {},
+    ) as unknown as RosuiNode;
+  }
+  return new ParamGroupNode('(root)', [], {}) as unknown as RosuiNode;
+}
 
 export function createNode(
   kind: NodeKind,
@@ -366,6 +406,7 @@ export function createNode(
     // 脚本节点没有内联 ROS 控件；IR 的 value 存代码字符串。
     return new ScriptNode() as unknown as RosuiNode;
   }
+  if (kind === 'paramValue' || kind === 'paramGroup') return emptyParamNode(kind);
   return new RosuiNode(NODE_REGISTRY[kind], onChange);
 }
 

@@ -2,12 +2,20 @@ import { type ReactElement } from 'react';
 import { Presets as ReactPresets, type ClassicScheme, type RenderEmit } from 'rete-react-plugin';
 import { useLod, placeholderSize } from './lod';
 import type { RosuiNode } from './nodes';
+import { ParamNodeSkeleton } from '../paramNodes/skeleton';
+import { ParamGroupNode, ParamValueNode } from '../paramNodes/nodes';
 
-type NodeData = ClassicScheme['Node'] & { width?: number; height?: number };
-type ClassicNodeComponent = (props: {
+type NodeData = ClassicScheme['Node'] & {
+  width?: number;
+  height?: number;
+  payload?: unknown;
+};
+export type ClassicNodeRenderer = (props: {
   data: NodeData;
   emit: RenderEmit<ClassicScheme>;
 }) => ReactElement;
+
+type ClassicNodeComponent = ClassicNodeRenderer;
 
 const ClassicNode = ReactPresets.classic.Node as unknown as ClassicNodeComponent;
 const RefSocket = ReactPresets.classic.RefSocket as unknown as (props: {
@@ -36,6 +44,10 @@ const TYPE_SIZES: Record<string, { width: number; height: number }> = {
   Pose: { width: 180, height: 144 },
   Inspector: { width: 180, height: 71 },
   Script: { width: 252, height: 273 },
+  // M6 Phase 2-M1：full 模式实测 DOM offsetWidth/Height（Playwright 探针）。
+  // 占位根复用 classic 的 node-shell 尺寸与输入/输出顺序；socket 中心偏移见 e2e/m6-param-nodes.spec.ts。
+  ParamValue: { width: 199, height: 199 },
+  ParamGroup: { width: 192, height: 139 },
 };
 /** 未知类型的最后兜底：实测经典节点 180×119。 */
 const FALLBACK_SIZE = { width: 180, height: 119 };
@@ -61,6 +73,10 @@ function PlaceholderNode({
   emit: RenderEmit<ClassicScheme>;
 }): ReactElement {
   const size = placeholderSize(data.id) ?? TYPE_SIZES[nodeKind(data)] ?? FALLBACK_SIZE;
+  // M6 Phase 2-M1：参数节点 full/placeholder 复用同一骨架，socket 中心逐像素一致。
+  if (data instanceof ParamValueNode || data instanceof ParamGroupNode) {
+    return <ParamNodeSkeleton data={data} emit={emit} placeholder />;
+  }
   // P2-C：选中态由 createEditor 的 nodepicked 管道写到 area.nodeViews 容器 DOM；
   // 本应用不使用 Rete node.selected，因此只从容器 class/data-selected 读回。
   const container = document.querySelector<HTMLElement>(

@@ -227,6 +227,13 @@
 - 审查：独立只读 review 无 P0/P1；P2-1/P2-2/P2-3 已处置（IR tab note/ARIA/视口高度），P2-4 已补单测，P2-5 留 Phase 2；`e2e/demo-stack.ts` 补 `ensureRosapi()` 修 AC-4 后 rosapi 复用 flake；详见 `docs/reviews/M6-phase1-acceptance.md`。
 - 后续：D2/D8 默认解释待用户确认；Phase 2 接 workspace agent、真实文件树与参数/驱动/话题 introspection。
 
+### T-035 M6 Phase 2-M1 工作区 / 只读 agent / 参数源 ✅ 已实现并通过最终门禁与独立复评（可合并：代码/测试层）
+- owner: WS-A/WS-B/WS-C/WS-D ｜ scope: `services/rosui-agent/**`、`apps/web/src/services/agentClient.ts`、`apps/web/src/workspace/**`、`apps/web/src/paramNodes/**`、`apps/web/src/rete/{nodes,nodeRenderers,LodNode,serialize}.ts`、`apps/web/src/ui/{Explorer,BottomPanel,StatusBar}.tsx`、`apps/web/src/App.tsx` workspace 集成、`e2e/m6-{workspace,param-nodes,param-open}.spec.ts`、`e2e/fixtures/**`
+- 分支/状态：`feat/m6-phase2-workspace-agent` @ `865b1cf`；**未提交、未 push**（工作树含 Phase2-M1 未提交代码/测试/契约）；契约 `docs/M6-phase2-contract.md`（`M1 / protocol 1`）。
+- 背景：Phase 1 Explorer 是静态三根占位；Phase 2-M1 落地通用工作区 + `.rosui` 工程/sidecar + 本机只读 agent（loopback 8787 + local token）+ 参数节点 VSCode 打开（默认 dry-run）。非范围：Tauri/Electron、真 colcon/launch/RViz/Gazebo/进程管理、ROSWORK 写入、节点内 YAML 写回（M2 `WRITE_DISABLED`）、runtime `set_param`、watcher/SSE/WebSocket、Monaco/CodeMirror。
+- 验收（最新真实门禁 phase2-gate4）：`corepack pnpm build` exit 0（217 modules）；`corepack pnpm check` exit 0；vitest 17 files / 92 tests passed；Python agent 17 passed + project 20 passed = 37；全量 e2e 66 tests / 64 passed + 2 skipped（perf 2 跳过），0 failed，2.2m，`GATE_PASS`；`ROSUI_PERF=1` 2 passed（full 683.9ms / placeholder 292.9ms）；`git diff --check` 0。
+- 证据：逐项交付/门禁/e2e 修复摘要/风险与审查状态见 `docs/reviews/M6-phase2-m1-acceptance.md`；独立复评 `phase2-reviewer3` 结论为**可合并（代码/测试层），无新 P0/P1**，4 个终审 P1（token、project 白名单、GraphIR strict、真实 transport）与 dispatch P0 均闭合；dispatch 未覆盖 project/vscode 路由、health body 400 未测、真实 transport 宿主注入缺 e2e 示例等 P2 项不阻塞合并；尚未合并/推送。
+
 ## 依赖图（ASCII）
 
 ```

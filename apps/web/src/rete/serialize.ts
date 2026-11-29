@@ -38,8 +38,9 @@ export function bindingForNode(ir: NodeIR): ParamBinding | undefined {
   const spec = NODE_REGISTRY[kindForType(ir.type) ?? ('' as NodeKind)];
   const bindingList = collectBindings(ir);
   if (!spec) return bindingList[0];
+  const preferredParam = ir.type === 'Script' ? 'code' : spec.inputKey;
   return (
-    bindingList.find((binding) => binding.param === (ir.type === 'Script' ? 'code' : spec.inputKey)) ??
+    bindingList.find((binding) => binding.param === preferredParam) ??
     bindingList.find((binding) => binding.param === spec.inputKey) ??
     bindingList[0]
   );
@@ -143,9 +144,8 @@ export async function loadGraph(handle: EditorHandle, input: unknown): Promise<L
   await handle.editor.clear();
 
   for (const { nodeIR, node } of restored) {
-    await handle.editor.addNode(node);
-    const view = handle.area.nodeViews.get(node.id);
-    if (view) await view.translate(nodeIR.position.x, nodeIR.position.y);
+    // 必须在 addNode 之前写回绑定：Rete React 在 addNode 时首次渲染节点，
+    // 之后再改 node.source 不会触发重渲染，ParamValue 会一直停在 "(未指定)" 占位。
     const binding = bindingForNode(nodeIR);
     if (binding) {
       // 绑定里的 node 字段是保存时的引用（静态=节点 id，运行时=`节点:参数`），
@@ -157,6 +157,9 @@ export async function loadGraph(handle: EditorHandle, input: unknown): Promise<L
         if (ref && valueType) runtimeBindings.push({ node, ref, valueType });
       }
     }
+    await handle.editor.addNode(node);
+    const view = handle.area.nodeViews.get(node.id);
+    if (view) await view.translate(nodeIR.position.x, nodeIR.position.y);
     const scriptCode = (node as RosuiNode & { code?: unknown }).code;
     if (node.spec.type === 'Script' && typeof scriptCode === 'string' && scriptCode.trim() !== '') {
       scriptCodeCount += 1;

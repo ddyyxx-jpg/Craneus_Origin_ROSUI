@@ -1,7 +1,120 @@
 import { describe, expect, it } from 'vitest';
-import { createAgentClient } from '../services/agentClient';
+import {
+  createAgentClient,
+  type AgentRequestOptions,
+  type AgentTransport,
+  type ApiEnvelope,
+  type WorkspaceOpenResult,
+} from '../services/agentClient';
 import { createMockAgentTransport, MOCK_ROOTS } from './mockTransport';
-import { initialWorkspaceState, workspaceReducer } from './store';
+import {
+  createWorkspaceController,
+  initialWorkspaceState,
+  workspaceReducer,
+  type WorkspaceState,
+} from './store';
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve(value: T): void;
+  reject(reason: unknown): void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve: (value: T) => void = () => undefined;
+  let reject: (reason: unknown) => void = () => undefined;
+  const promise = new Promise<T>((resolveFn, rejectFn) => {
+    resolve = resolveFn;
+    reject = rejectFn;
+  });
+  return { promise, resolve, reject };
+}
+
+function success<T>(data: T): ApiEnvelope<T> {
+  return { ok: true, data };
+}
+
+function openResult(root: string, workspaceId = `mock-${root}`): WorkspaceOpenResult {
+  const snapshot = {
+    workspaceId,
+    root,
+    packages: [],
+    launchFiles: [],
+    parameterFiles: [],
+    paramSources: [],
+    diagnostics: [],
+    scannedAt: '2026-12-01T00:00:00Z',
+  };
+  return {
+    workspaceId,
+    root,
+    snapshot,
+    recent: [{ workspaceId, root, label: workspaceId, lastOpenedAt: snapshot.scannedAt }],
+    sidecarPath: `/tmp/${workspaceId}.rosui`,
+  };
+}
+
+class DeferredOpenTransport implements AgentTransport {
+  readonly requests: Array<{ root: string; signal?: AbortSignal }> = [];
+  private readonly pending: Array<Deferred<ApiEnvelope<WorkspaceOpenResult>>> = [];
+
+  request<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    body?: unknown,
+    options?: AgentRequestOptions,
+  ): Promise<ApiEnvelope<T>> {
+    if (method === 'GET' && path === '/api/workspace/recent') {
+      return Promise.resolve(
+        success({
+          workspaces: [
+            { workspaceId: 'mock-nav2027_ws', root: MOCK_ROOTS[0].path, label: 'nav2027_ws', lastOpenedAt: '2026-12-01T00:00:00Z' },
+          ],
+          configPath: '/tmp/workspaces.json',
+        }) as ApiEnvelope<T>,
+      );
+    }
+    if (method !== 'POST' || path !== '/api/workspace/open') {
+      return Promise.resolve({ ok: false, error: { code: 'BAD_REQUEST', message: 'unexpected route' } });
+    }
+    const root = body !== null && typeof body === 'object' && 'root' in body ? String(body.root) : '';
+    this.requests.push({ root, signal: options?.signal });
+    const next = deferred<ApiEnvelope<WorkspaceOpenResult>>();
+    this.pending.push(next);
+    return next.promise as Promise<ApiEnvelope<T>>;
+  }
+
+  settle(index: number, envelope: ApiEnvelope<WorkspaceOpenResult>): void {
+    const item = this.pending[index];
+    if (!item) throw new Error(`missing pending request ${index}`);
+    item.resolve(envelope);
+  }
+
+  rejectWith(index: number, reason: unknown): void {
+    const item = this.pending[index];
+    if (!item) throw new Error(`missing pending request ${index}`);
+    item.reject(reason);
+  }
+
+  abortSignal(index: number): AbortSignal | undefined {
+    return this.requests[index]?.signal;
+  }
+}
+
+function controllerWith(
+  transport: AgentTransport,
+): { controller: ReturnType<typeof createWorkspaceController>; state: () => WorkspaceState } {
+  let state = initialWorkspaceState(MOCK_ROOTS);
+  const controller = createWorkspaceController(
+    state,
+    (action) => {
+      state = workspaceReducer(state, action);
+    },
+    createAgentClient(transport),
+    () => state,
+  );
+  return { controller, state: () => state };
+}
 
 describe('workspace mock transport + reducer', () => {
   it('keeps three roots and the first active root is nav2027_ws', () => {
@@ -44,5 +157,104 @@ describe('workspace mock transport + reducer', () => {
     const denied = await client.openWorkspace({ root: '/tmp/not-allowed' });
     expect(denied.ok).toBe(false);
     if (!denied.ok) expect(denied.error.code).toBe('ROOT_NOT_ALLOWED');
+  });
+});
+
+describe('workspace controller race handling', () => {
+  it('loads the newly selected root after selectRoot', async () => {
+    const transport = new DeferredOpenTransport();
+    const { controller, state } = controllerWith(transport);
+
+    controller.selectRoot('adaptive_lio_ws');
+    const load = controller.loadActiveRoot();
+
+    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests[0]?.root).toBe(MOCK_ROOTS[1].path);
+    expect(state().status).toBe('loading');
+    transport.settle(0, success(openResult(MOCK_ROOTS[1].path, 'mock-adaptive_lio_ws')));
+    await load;
+    expect(state().status).toBe('ready');
+    expect(state().snapshot?.workspaceId).toBe('mock-adaptive_lio_ws');
+  });
+
+  it('drops a stale slow response after a fast root switch', async () => {
+    const transport = new DeferredOpenTransport();
+    const { controller, state } = controllerWith(transport);
+
+    const slow = controller.loadActiveRoot();
+    controller.selectRoot('adaptive_lio_ws');
+    const fast = controller.loadActiveRoot();
+
+    expect(transport.requests.map((request) => request.root)).toEqual([
+      MOCK_ROOTS[0].path,
+      MOCK_ROOTS[1].path,
+    ]);
+    const staleSignal = transport.abortSignal(0);
+    expect(staleSignal?.aborted).toBe(true);
+    expect(transport.abortSignal(1)?.aborted).toBe(false);
+
+    transport.settle(1, success(openResult(MOCK_ROOTS[1].path, 'mock-adaptive_lio_ws')));
+    await fast;
+    expect(state().snapshot?.workspaceId).toBe('mock-adaptive_lio_ws');
+
+    transport.settle(0, success(openResult(MOCK_ROOTS[0].path, 'mock-nav2027_ws')));
+    await slow;
+    expect(state().activeId).toBe('adaptive_lio_ws');
+    expect(state().snapshot?.workspaceId).toBe('mock-adaptive_lio_ws');
+  });
+
+  it('does not dispatch stale success or error after dispose', async () => {
+    const successTransport = new DeferredOpenTransport();
+    const successCase = controllerWith(successTransport);
+    const slowSuccess = successCase.controller.loadActiveRoot();
+    const successSignal = successTransport.abortSignal(0);
+    expect(successSignal?.aborted).toBe(false);
+    successCase.controller.dispose();
+    expect(successSignal?.aborted).toBe(true);
+    successTransport.settle(0, success(openResult(MOCK_ROOTS[0].path, 'mock-nav2027_ws')));
+    await slowSuccess;
+    expect(successCase.state().status).toBe('loading');
+    expect(successCase.state().snapshot).toBeNull();
+
+    const errorTransport = new DeferredOpenTransport();
+    const errorCase = controllerWith(errorTransport);
+    const slowError = errorCase.controller.loadActiveRoot();
+    expect(errorTransport.abortSignal(0)?.aborted).toBe(false);
+    errorCase.controller.dispose();
+    errorTransport.rejectWith(0, new Error('late failure'));
+    await slowError;
+    expect(errorCase.state().status).toBe('loading');
+    expect(errorCase.state().notice).not.toContain('late failure');
+  });
+
+  it('clears loading state and keeps no stale snapshot after a failure', async () => {
+    const transport = new DeferredOpenTransport();
+    const { controller, state } = controllerWith(transport);
+
+    const loadPromise = controller.loadActiveRoot();
+    expect(state().status).toBe('loading');
+    transport.settle(0, success(openResult(MOCK_ROOTS[0].path, 'mock-nav2027_ws')));
+    await loadPromise;
+    expect(state().snapshot).not.toBeNull();
+
+    const retry = controller.loadActiveRoot();
+    expect(state().status).toBe('loading');
+    transport.rejectWith(1, new Error('scan failed'));
+    await retry;
+
+    expect(state().status).toBe('error');
+    expect(state().notice).toContain('扫描失败：scan failed');
+    expect(state().snapshot).toBeNull();
+    expect(state().diagnostics).toEqual([]);
+  });
+
+  it('loads recent workspaces without changing scan status', async () => {
+    const transport = new DeferredOpenTransport();
+    const { controller, state } = controllerWith(transport);
+
+    await controller.loadRecent();
+    expect(state().recent.map((item) => item.workspaceId)).toEqual(['mock-nav2027_ws']);
+    expect(state().status).toBe('idle');
+    expect(state().notice).toContain('Phase 2');
   });
 });

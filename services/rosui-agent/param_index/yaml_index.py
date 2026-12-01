@@ -1,4 +1,4 @@
-"""Index YAML keys to exact source lines using a conservative text scan."""
+"""Index YAML keys to exact source lines with bounded safe parsing."""
 
 from __future__ import annotations
 
@@ -6,12 +6,17 @@ import os
 import re
 from typing import Any, Iterable
 
-from ..security import canonical_path, relative_to, stable_id
+from ..security import AgentError, canonical_path, relative_to, stable_id
 from ..scanner.types import Diagnostic, ParamFileInfo, ParamSourceRef
 
 _KEY_RE = re.compile(r"""(?P<indent>\s*)(?P<key>-?\s*(?:"[^"]*"|'[^']*'|[^\s:#][^:#]*?))\s*:""")
 _COMMENT_RE = re.compile(r"(?:^|\s)#")
 _ESCAPE_RE = re.compile(r"([.\[\]\\])")
+_MAX_YAML_BYTES = 1_048_576
+_MAX_YAML_LINES = 20_000
+_MAX_YAML_NODES = 20_000
+_MAX_YAML_ALIASES = 64
+_MAX_YAML_EXPANDED_NODES = 100_000
 
 
 def index_yaml_file(
@@ -205,6 +210,7 @@ def _inline_value(rest: str) -> Any:
 
 
 def _load_yaml_values(path: str, parse_yaml: bool) -> Any:
+    """Parse a bounded safe YAML document, rejecting alias bombs."""
     if not parse_yaml:
         return None
     try:
@@ -212,10 +218,79 @@ def _load_yaml_values(path: str, parse_yaml: bool) -> Any:
     except ImportError:
         return None
     try:
+        if os.path.getsize(path) > _MAX_YAML_BYTES:
+            raise AgentError(
+                "BAD_REQUEST",
+                f"YAML file exceeds {_MAX_YAML_BYTES} bytes; using textual key index",
+            )
         with open(path, "r", encoding="utf-8") as handle:
-            return yaml.safe_load(handle)
+            text = handle.read()
+        if text.count("\n") > _MAX_YAML_LINES:
+            raise AgentError(
+                "BAD_REQUEST",
+                f"YAML file exceeds {_MAX_YAML_LINES} lines; using textual key index",
+            )
+        loader = yaml.SafeLoader(text)
+        try:
+            node = loader.get_single_node()
+        finally:
+            loader.dispose()
+        if node is None:
+            return None
+        _check_yaml_complexity(node, yaml)
+        constructor = yaml.SafeLoader("")
+        try:
+            return constructor.construct_document(node)
+        finally:
+            constructor.dispose()
+    except AgentError:
+        raise
     except Exception:
         return None
+
+
+def _check_yaml_complexity(node: Any, yaml: Any) -> None:
+    """Reject oversized node graphs and alias expansions before construction."""
+    sizes: dict[int, tuple[int, int]] = {}
+    aliases = 0
+
+    def visit(candidate: Any) -> tuple[int, int]:
+        nonlocal aliases
+        identity = id(candidate)
+        cached = sizes.get(identity)
+        if cached is not None:
+            aliases += 1
+            return cached
+        if len(sizes) >= _MAX_YAML_NODES or aliases > _MAX_YAML_ALIASES:
+            raise AgentError(
+                "BAD_REQUEST",
+                "YAML node/alias limit exceeded; using textual key index",
+            )
+        if isinstance(candidate, yaml.nodes.ScalarNode):
+            result = (1, 1)
+        elif isinstance(candidate, yaml.nodes.SequenceNode):
+            items = [visit(item) for item in candidate.value]
+            result = (
+                1 + sum(item[0] for item in items),
+                1 + sum(item[1] for item in items),
+            )
+        elif isinstance(candidate, yaml.nodes.MappingNode):
+            items = [visit(item) for pair in candidate.value for item in pair]
+            result = (
+                1 + sum(item[0] for item in items),
+                1 + sum(item[1] for item in items),
+            )
+        else:
+            result = (1, 1)
+        if result[1] > _MAX_YAML_EXPANDED_NODES or aliases > _MAX_YAML_ALIASES:
+            raise AgentError(
+                "BAD_REQUEST",
+                "YAML alias expansion limit exceeded; using textual key index",
+            )
+        sizes[identity] = result
+        return result
+
+    visit(node)
 
 
 class _Missing:

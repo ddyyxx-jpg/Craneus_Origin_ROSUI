@@ -37,6 +37,30 @@ class RosuiProjectError(ValueError):
         self.detail = detail
 
 
+def _rollback_scaffold(created: list[str]) -> None:
+    """Remove only this attempt's new paths, in reverse creation order."""
+    if not created:
+        return
+    root = Path(created[0]).resolve()
+    for raw in reversed(created[1:]):
+        candidate = Path(raw)
+        resolved = candidate.resolve()
+        if not contains(str(root), str(resolved)):
+            continue
+        try:
+            if resolved.is_dir() and not resolved.is_symlink():
+                resolved.rmdir()
+            elif resolved.exists() or resolved.is_symlink():
+                resolved.unlink()
+        except OSError:
+            pass
+    try:
+        if root.is_dir() and not root.is_symlink():
+            root.rmdir()
+    except OSError:
+        pass
+
+
 @dataclass
 class ProjectResult:
     """Public result of create/open/validate operations."""
@@ -97,22 +121,36 @@ class ProjectManager:
 
         stamp = utc_now()
         os.mkdir(target, 0o755)
+        created = [target]
         try:
-            os.mkdir(os.path.join(target, "sources"), 0o755)
-            os.mkdir(os.path.join(target, "backups"), 0o755)
-            with open(os.path.join(target, "sources", GITKEEP), "w", encoding="utf-8"):
+            sources_dir = os.path.join(target, "sources")
+            os.mkdir(sources_dir, 0o755)
+            created.append(sources_dir)
+            backups_dir = os.path.join(target, "backups")
+            os.mkdir(backups_dir, 0o755)
+            created.append(backups_dir)
+            sources_keep = os.path.join(sources_dir, GITKEEP)
+            created.append(sources_keep)
+            with open(sources_keep, "w", encoding="utf-8"):
                 pass
-            with open(os.path.join(target, "backups", GITKEEP), "w", encoding="utf-8"):
+            backups_keep = os.path.join(backups_dir, GITKEEP)
+            created.append(backups_keep)
+            with open(backups_keep, "w", encoding="utf-8"):
                 pass
             project = make_project_json(name, root, created_at=stamp, ui=ui)
             graph = graph_ir_document()
             manifest = make_export_manifest(root, created_at=stamp)
-            atomic_write_json(os.path.join(target, "project.json"), project, allowed_root=target)
-            atomic_write_json(os.path.join(target, "graph.json"), graph, allowed_root=target)
-            atomic_write_json(
-                os.path.join(target, "export-manifest.json"), manifest, allowed_root=target
-            )
+            project_json = os.path.join(target, "project.json")
+            created.append(project_json)
+            atomic_write_json(project_json, project, allowed_root=target)
+            graph_json = os.path.join(target, "graph.json")
+            created.append(graph_json)
+            atomic_write_json(graph_json, graph, allowed_root=target)
+            manifest_json = os.path.join(target, "export-manifest.json")
+            created.append(manifest_json)
+            atomic_write_json(manifest_json, manifest, allowed_root=target)
         except Exception as exc:
+            _rollback_scaffold(created)
             raise RosuiProjectError(
                 "PROJECT_INVALID", f"failed to scaffold project: {exc}"
             ) from exc

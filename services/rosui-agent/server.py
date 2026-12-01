@@ -2,14 +2,36 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import socket
 import sys
 import threading
+import uuid
 from argparse import ArgumentParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if __package__ in (None, ""):
+    # Allow `python3 services/rosui-agent/server.py --help` from the repo root
+    # without renaming the hyphenated package directory or adding dependencies.
+    sys.path.insert(0, os.path.dirname(_HERE))
+    _package_name = f"rosui_agent_direct_{uuid.uuid4().hex}"
+    _spec = importlib.util.spec_from_file_location(
+        _package_name,
+        os.path.join(_HERE, "__init__.py"),
+        submodule_search_locations=[_HERE],
+    )
+    if _spec is None or _spec.loader is None:  # pragma: no cover - unexpected
+        raise RuntimeError("cannot bootstrap rosui_agent package")
+    _package = importlib.util.module_from_spec(_spec)
+    sys.modules[_package_name] = _package
+    _spec.loader.exec_module(_package)
+    sys.modules["rosui_agent"] = _package
+    __package__ = _package_name
 
 from . import __version__
 from .api import project_routes, vscode_routes, workspace_routes
@@ -24,6 +46,8 @@ from .security import (
 HOST = "127.0.0.1"
 PORT = 8787
 _MAX_BODY = 1024 * 1024
+_SOCKET_TIMEOUT_SECONDS = 15.0
+_BODY_READ_TIMEOUT_SECONDS = 1.0
 
 
 class RosuiAgent:
@@ -83,10 +107,16 @@ class RosuiAgent:
         except AgentError as exc:
             return exc.status, exc.to_envelope()
         except (OSError, ValueError, TypeError) as exc:
-            return 400, error_envelope("BAD_REQUEST", "invalid request", str(exc))
+            RosuiAgent._log_internal_error(exc)
+            return 400, error_envelope("BAD_REQUEST", "invalid request")
 
     def health(self) -> dict[str, Any]:
         return workspace_routes.health_data(self.allowed_roots, __version__)
+
+    @staticmethod
+    def _log_internal_error(exc: BaseException) -> None:
+        """Keep internal exception details server-side only."""
+        print(f"rosui-agent internal error: {type(exc).__name__}", file=sys.stderr)
 
 
 class AgentHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -94,14 +124,37 @@ class AgentHTTPRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     agent: RosuiAgent
 
+    def setup(self) -> None:
+        super().setup()
+        self.connection.settimeout(_SOCKET_TIMEOUT_SECONDS)
+
     def do_GET(self) -> None:
+        if self.headers.get("Transfer-Encoding", "").strip().lower():
+            self._send(
+                400,
+                error_envelope("BAD_REQUEST", "Transfer-Encoding is not supported"),
+                close_connection=True,
+            )
+            return
         self._handle_json(None)
 
     def do_POST(self) -> None:
         try:
+            if self.headers.get("Transfer-Encoding", "").strip().lower():
+                raise AgentError(
+                    "BAD_REQUEST", "Transfer-Encoding is not supported"
+                )
             body = self._read_body()
         except AgentError as exc:
-            self._send(exc.status, exc.to_envelope())
+            self._send(exc.status, exc.to_envelope(), close_connection=True)
+            return
+        except (OSError, socket.timeout) as exc:
+            RosuiAgent._log_internal_error(exc)
+            self._send(
+                400,
+                error_envelope("BAD_REQUEST", "invalid request"),
+                close_connection=True,
+            )
             return
         self._handle_json(body)
 
@@ -124,20 +177,33 @@ class AgentHTTPRequestHandler(BaseHTTPRequestHandler):
             )
         except AgentError as exc:
             status, envelope = exc.status, exc.to_envelope()
-        except (OSError, ValueError, TypeError) as exc:
-            status, envelope = 400, error_envelope("BAD_REQUEST", "invalid request", str(exc))
+        except (OSError, ValueError, TypeError, socket.timeout) as exc:
+            RosuiAgent._log_internal_error(exc)
+            status, envelope = 400, error_envelope("BAD_REQUEST", "invalid request")
         self._send(status, envelope)
 
     def _read_body(self) -> Optional[dict[str, Any]]:
+        if self.headers.get("Transfer-Encoding", "").strip().lower():
+            raise AgentError("BAD_REQUEST", "Transfer-Encoding is not supported")
+        raw_length = self.headers.get("Content-Length", "0")
         try:
-            length = int(self.headers.get("Content-Length", "0"))
+            length = int(raw_length)
         except (TypeError, ValueError) as exc:
             raise AgentError("BAD_REQUEST", "invalid Content-Length") from exc
         if length < 0 or length > _MAX_BODY:
             raise AgentError("BAD_REQUEST", "request body is too large")
-        raw = self.rfile.read(length) if length else b""
-        if not raw:
+        if length == 0:
             return None
+        previous_timeout = self.connection.gettimeout()
+        try:
+            self.connection.settimeout(_BODY_READ_TIMEOUT_SECONDS)
+            raw = self.rfile.read(length)
+        except (OSError, socket.timeout) as exc:
+            raise AgentError("BAD_REQUEST", "failed to read request body") from exc
+        finally:
+            self.connection.settimeout(previous_timeout)
+        if len(raw) != length:
+            raise AgentError("BAD_REQUEST", "incomplete request body")
         try:
             value = json.loads(raw.decode("utf-8"))
         except (UnicodeError, ValueError) as exc:
@@ -146,15 +212,27 @@ class AgentHTTPRequestHandler(BaseHTTPRequestHandler):
             raise AgentError("BAD_REQUEST", "request body must be a JSON object")
         return value
 
-    def _send(self, status: int, envelope: dict[str, Any]) -> None:
+    def _send(
+        self,
+        status: int,
+        envelope: dict[str, Any],
+        *,
+        close_connection: bool = False,
+    ) -> None:
         payload = json.dumps(
             envelope, ensure_ascii=False, allow_nan=False, separators=(",", ":")
         ).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
+        if close_connection:
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            return
 
 
 def create_server(
@@ -221,4 +299,4 @@ def main(argv: Optional[list[str]] = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

@@ -175,6 +175,66 @@ describe('createHttpAgentTransport', () => {
     }
   });
 
+  it('links the caller AbortSignal to fetch and propagates abort errors', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+      const signal = init.signal;
+      if (!(signal instanceof AbortSignal)) throw new Error('missing signal');
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    });
+    const client = createAgentClient(
+      createHttpAgentTransport({
+        baseUrl: 'http://127.0.0.1:8787',
+        token: 't',
+        fetchImpl: fetchMock as unknown as typeof fetch,
+      }),
+    );
+
+    const request = client.openWorkspace({ root: '/tmp/ws', signal: controller.signal });
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const fetchSignal = (fetchMock.mock.calls[0]?.[1] as RequestInit).signal;
+    expect(fetchSignal).toBeInstanceOf(AbortSignal);
+    expect(fetchSignal).not.toBe(controller.signal);
+    controller.abort();
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('aborts a hung HTTP request after timeoutMs and reports a BAD_REQUEST envelope', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn().mockImplementation((_url: string, init: RequestInit) => {
+        const signal = init.signal;
+        if (!(signal instanceof AbortSignal)) throw new Error('missing signal');
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        });
+      });
+      const client = createAgentClient(
+        createHttpAgentTransport({
+          baseUrl: 'http://127.0.0.1:8787',
+          token: 'runtime-secret',
+          timeoutMs: 25,
+          fetchImpl: fetchMock as unknown as typeof fetch,
+        }),
+      );
+
+      const request = client.openWorkspace({ root: '/tmp/ws' });
+      await vi.advanceTimersByTimeAsync(25);
+      await expect(request).resolves.toEqual({
+        ok: false,
+        error: { code: 'BAD_REQUEST', message: 'agent request timed out', detail: { timeoutMs: 25 } },
+      });
+      expect((fetchMock.mock.calls[0]?.[1] as RequestInit).headers).toMatchObject({
+        'X-Rosui-Token': 'runtime-secret',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps token only in the injected option and never reads module-level config', () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { ok: true, data: {} }));
     const transport = createHttpAgentTransport({

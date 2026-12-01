@@ -6,14 +6,18 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from pathlib import Path
 
 TEST_ROOT = Path(__file__).resolve().parents[2]
-if str(TEST_ROOT) not in sys.path:
-    sys.path.insert(0, str(TEST_ROOT))
+BOOTSTRAP_ROOT = Path(__file__).resolve().parents[1]
+for bootstrap_path in (TEST_ROOT, BOOTSTRAP_ROOT):
+    if str(bootstrap_path) not in sys.path:
+        sys.path.insert(0, str(bootstrap_path))
 
 import conftest  # noqa: F401,E402  (registers rosui_agent alias)
 
@@ -94,7 +98,7 @@ class AtomicWriteTest(unittest.TestCase):
             )
             self.assertIsNotNone(backup)
             self.assertTrue(os.path.isfile(backup))
-            self.assertIn("20261129T053016Z-1", backup)
+            self.assertIn("20261129T053016Z-", backup)
             with open(target, encoding="utf-8") as handle:
                 self.assertEqual(json.load(handle)["roots"], [tmp])
 
@@ -107,15 +111,17 @@ class AtomicWriteTest(unittest.TestCase):
             )
             self.assertEqual(len(os.listdir(backups)), 1)
 
-    def test_backup_counter_and_timestamp(self) -> None:
+    def test_backup_names_are_unique_in_the_same_second(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            first = backup_path_for(os.path.join(tmp, "graph.json"), tmp, now=FIXED_NOW)
-            second = backup_path_for(os.path.join(tmp, "graph.json"), tmp, now=FIXED_NOW)
-            self.assertEqual(
-                os.path.basename(first), "graph.json.bak-20261129T053016Z-1"
+            target = os.path.join(tmp, "graph.json")
+            first = backup_path_for(target, tmp, now=FIXED_NOW)
+            second = backup_path_for(target, tmp, now=FIXED_NOW)
+            self.assertNotEqual(first, second)
+            self.assertTrue(
+                os.path.basename(first).startswith("graph.json.bak-20261129T053016Z-")
             )
-            self.assertEqual(
-                os.path.basename(second), "graph.json.bak-20261129T053016Z-1"
+            self.assertTrue(
+                os.path.basename(second).startswith("graph.json.bak-20261129T053016Z-")
             )
             self.assertEqual(utc_compact(FIXED_NOW), "20261129T053016Z")
             self.assertEqual(utc_now(FIXED_NOW), "2026-11-29T05:30:16Z")
@@ -161,6 +167,36 @@ class SidecarTest(unittest.TestCase):
             self.assertEqual(recovered.recent, [])
             self.assertIsNotNone(recovered.warning)
             self.assertEqual(len(normalize_recent([{"bad": True}])), 0)
+
+    def test_concurrent_touch_does_not_lose_recent_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = [os.path.join(tmp, f"ws{index}") for index in range(12)]
+            for root in roots:
+                os.mkdir(root)
+            config_path = os.path.join(tmp, "workspaces.json")
+            store = WorkspacesStore(config_path)
+            errors: list[BaseException] = []
+            start = threading.Barrier(len(roots))
+
+            def touch(root: str) -> None:
+                try:
+                    start.wait(timeout=10)
+                    store.touch(root)
+                except BaseException as exc:  # pragma: no cover - surfaced below
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=touch, args=(root,)) for root in roots]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+
+            self.assertEqual(errors, [])
+            self.assertFalse(any(thread.is_alive() for thread in threads))
+            recent = store.recent()
+            self.assertEqual(
+                {entry["root"] for entry in recent}, set(roots)
+            )
 
     def test_recent_cap_and_ordering(self) -> None:
         base = datetime(2026, 11, 1, tzinfo=timezone.utc)
@@ -270,6 +306,70 @@ class ProjectManagerTest(unittest.TestCase):
             with self.assertRaises(RosuiProjectError) as ctx:
                 manager.open(created.path)
             self.assertEqual(ctx.exception.code, "PROJECT_INVALID")
+
+    def test_failed_scaffold_rolls_back_and_can_retry(self) -> None:
+        """A mid-write failure must leave no half-built target behind."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = os.path.join(tmp, "ROSProjects")
+            root = os.path.join(tmp, "ws")
+            os.mkdir(base)
+            os.mkdir(root)
+            manager = ProjectManager(base)
+            target = manager.project_path("flaky")
+            original = atomic_write_json
+            calls = 0
+
+            def flaky_write(*args: Any, **kwargs: Any) -> Any:
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("simulated second JSON write failure")
+                return original(*args, **kwargs)
+
+            with mock.patch(
+                "rosui_agent.project.manager.atomic_write_json", side_effect=flaky_write
+            ):
+                with self.assertRaises(RosuiProjectError) as ctx:
+                    manager.create("flaky", root)
+            self.assertEqual(ctx.exception.code, "PROJECT_INVALID")
+            self.assertIn("simulated second JSON write failure", str(ctx.exception))
+            self.assertFalse(os.path.lexists(target))
+
+            restored = manager.create("flaky", root)
+            self.assertTrue(os.path.isdir(restored.path))
+            for relative in (
+                "project.json",
+                "graph.json",
+                "sources/.gitkeep",
+                "backups/.gitkeep",
+                "export-manifest.json",
+            ):
+                self.assertTrue(os.path.isfile(os.path.join(restored.path, relative)))
+
+    def test_conflicting_target_is_never_rolled_back(self) -> None:
+        """A pre-existing target must be rejected without deleting its files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = os.path.join(tmp, "ROSProjects")
+            root = os.path.join(tmp, "ws")
+            os.mkdir(base)
+            os.mkdir(root)
+            manager = ProjectManager(base)
+            target = manager.project_path("existing")
+            os.mkdir(target)
+            sentinel = os.path.join(target, "keep.txt")
+            with open(sentinel, "w", encoding="utf-8") as handle:
+                handle.write("keep me")
+
+            with mock.patch(
+                "rosui_agent.project.manager.atomic_write_json",
+                side_effect=AssertionError("must not write into an existing target"),
+            ):
+                with self.assertRaises(RosuiProjectError) as ctx:
+                    manager.create("existing", root)
+            self.assertEqual(ctx.exception.code, "PROJECT_INVALID")
+            self.assertTrue(os.path.isdir(target))
+            with open(sentinel, encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "keep me")
 
 
 class ProjectRoutesTest(unittest.TestCase):

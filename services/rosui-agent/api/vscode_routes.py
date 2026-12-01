@@ -57,27 +57,27 @@ def _open(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
     if not os.path.isfile(target):
         raise AgentError("NOT_FOUND", "vscode target is not a file")
 
+    def response(command: list[str], opened: bool) -> dict[str, Any]:
+        display = " ".join(shlex.quote(item) for item in command)
+        return {
+            "path": target,
+            "line": line,
+            "column": column,
+            "dryRun": dry_run,
+            "command": command,
+            "displayCommand": display,
+            "opened": opened,
+        }
+
+    if dry_run:
+        return response(["code", "-g", f"{target}:{line}:{column}"], False)
     editor = _find_editor(options)
     command = [editor, "-g", f"{target}:{line}:{column}"]
-    display = " ".join(shlex.quote(item) for item in command)
-    opened = False
-    if not dry_run:
-        try:
-            subprocess.Popen(command, close_fds=True, start_new_session=True)
-        except OSError as exc:
-            raise AgentError(
-                "VSCODE_NOT_FOUND", f"failed to launch editor: {exc}"
-            ) from exc
-        opened = True
-    return {
-        "path": target,
-        "line": line,
-        "column": column,
-        "dryRun": dry_run,
-        "command": command,
-        "displayCommand": display,
-        "opened": opened,
-    }
+    try:
+        subprocess.Popen(command, close_fds=True, start_new_session=True)
+    except OSError as exc:
+        raise AgentError("VSCODE_NOT_FOUND", f"failed to launch editor: {exc}") from exc
+    return response(command, True)
 
 
 def _find_editor(options: dict[str, Any]) -> str:

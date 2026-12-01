@@ -8,11 +8,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from _bootstrap import install
+try:
+    from _bootstrap import install  # noqa: E402
+except ImportError:  # pragma: no cover - root-level discovery only
+    from tests._bootstrap import install  # type: ignore[no-redef]
 
 install()
 
 from rosui_agent.param_index import index_yaml_file  # noqa: E402
+from rosui_agent.security import AgentError  # noqa: E402
 from rosui_agent.scanner import scan_workspace  # noqa: E402
 
 
@@ -96,6 +100,39 @@ class ScannerTest(unittest.TestCase):
             self.assertEqual(names.value, ["a", "b"])
             self.assertTrue(all(ref.line >= 1 and ref.column >= 1 for ref in refs))
             self.assertTrue(all(ref.filePath.startswith(os.path.realpath(tmp)) for ref in refs))
+
+    def test_yaml_alias_bomb_is_bounded_and_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / "src" / "bomb_pkg"
+            (package / "config").mkdir(parents=True)
+            path = package / "config" / "bomb.yaml"
+            # 275-byte alias bomb: ten nested aliases per level expand to
+            # 111111 nodes, far beyond the 100000-node budget.
+            payload = "a: &a " + ("9" * 78) + "\n"
+            previous = "a"
+            for name in "bcdef":
+                payload += f"{name}: &{name} [" + (f"*{previous}," * 9) + f"*{previous}]\n"
+                previous = name
+            path.write_text(payload, encoding="utf-8")
+            self.assertEqual(len(payload.encode("utf-8")), 275)
+
+            with self.assertRaises(AgentError) as ctx:
+                index_yaml_file(tmp, str(path), package_name="bomb_pkg")
+            self.assertEqual(ctx.exception.code, "BAD_REQUEST")
+            self.assertIn("alias", ctx.exception.message.lower())
+
+            information, refs, diagnostics = index_yaml_file(
+                tmp, str(path), package_name="bomb_pkg", parse_yaml=False
+            )
+            self.assertEqual(information.parseStatus, "ok")
+            self.assertGreaterEqual(len(refs), 1)
+            self.assertEqual(diagnostics, [])
+
+            snapshot, indexed = scan_workspace(tmp)
+            self.assertGreaterEqual(indexed, 1)
+            notes = [item for item in snapshot["diagnostics"] if item["rule"] == "yaml.parse"]
+            self.assertTrue(notes)
+            self.assertIn("alias", notes[0]["message"].lower())
 
     def test_source_id_stable_across_rescan(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -31,17 +32,16 @@ def backup_path_for(
     now: Optional[datetime] = None,
     taken: Optional[set[str]] = None,
 ) -> str:
-    """Return a unique ``<basename>.bak-<UTCCompact>-<counter>`` path."""
+    """Return a collision-resistant backup path with a unique suffix."""
     base = os.path.basename(target)
     stamp = utc_compact(now)
     taken = taken if taken is not None else set()
-    counter = 1
     while True:
-        name = f"{base}.bak-{stamp}-{counter}"
+        unique = f"{os.getpid()}-{uuid.uuid4().hex}"
+        name = f"{base}.bak-{stamp}-{unique}"
         if name not in taken and not os.path.lexists(os.path.join(backup_dir, name)):
             taken.add(name)
             return os.path.join(backup_dir, name)
-        counter += 1
 
 
 def _fsync_dir(directory: str) -> None:

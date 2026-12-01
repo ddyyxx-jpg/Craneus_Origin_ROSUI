@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 from dataclasses import dataclass, field
@@ -159,12 +160,15 @@ class WorkspacesStore:
 
     def __init__(self, path: Optional[str] = None) -> None:
         self.path = canonical_path(path) if path is not None else default_config_path()
+        self._lock_path = f"{self.path}.lock"
 
     def read(self) -> WorkspacesConfig:
-        return read_workspaces(self.path)
+        with self._locked():
+            return read_workspaces(self.path)
 
     def write(self, config: WorkspacesConfig) -> None:
-        write_workspaces(self.path, config)
+        with self._locked():
+            write_workspaces(self.path, config)
 
     def touch(
         self,
@@ -175,23 +179,50 @@ class WorkspacesStore:
     ) -> WorkspacesConfig:
         """Record *root* as active and most-recently opened."""
         canonical_root = canonical_path(root)
-        config = self.read()
         stamp = utc_now(now)
         workspace_id = workspace_id_for_root(canonical_root)
-        entry = {
-            "workspaceId": workspace_id,
-            "root": canonical_root,
-            "label": label or os.path.basename(canonical_root) or canonical_root,
-            "lastOpenedAt": stamp,
-        }
-        recent = [item for item in config.recent if item["root"] != canonical_root]
-        recent.insert(0, entry)
-        config.recent = normalize_recent(recent)
-        config.active_root = canonical_root
-        if canonical_root not in config.roots:
-            config.roots.append(canonical_root)
-        self.write(config)
-        return config
+        with self._locked():
+            config = read_workspaces(self.path)
+            entry = {
+                "workspaceId": workspace_id,
+                "root": canonical_root,
+                "label": label or os.path.basename(canonical_root) or canonical_root,
+                "lastOpenedAt": stamp,
+            }
+            recent = [item for item in config.recent if item["root"] != canonical_root]
+            recent.insert(0, entry)
+            config.recent = normalize_recent(recent)
+            config.active_root = canonical_root
+            if canonical_root not in config.roots:
+                config.roots.append(canonical_root)
+            write_workspaces(self.path, config)
+            return config
+
+    class _Locked:
+        def __init__(self, path: str) -> None:
+            self.path = path
+            self.handle: Optional[Any] = None
+
+        def __enter__(self) -> None:
+            ensure_parent_directory(self.path)
+            handle = open(self.path, "a+", encoding="utf-8")
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            except Exception:
+                handle.close()
+                raise
+            self.handle = handle
+
+        def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+            if self.handle is not None:
+                try:
+                    fcntl.flock(self.handle.fileno(), fcntl.LOCK_UN)
+                finally:
+                    self.handle.close()
+                    self.handle = None
+
+    def _locked(self) -> _Locked:
+        return self._Locked(self._lock_path)
 
     def recent(self) -> list[dict[str, str]]:
         return self.read().recent

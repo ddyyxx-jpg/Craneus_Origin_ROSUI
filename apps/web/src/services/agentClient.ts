@@ -115,6 +115,12 @@ export interface WorkspaceOpenResult {
   sidecarPath: string;
 }
 
+export interface WorkspaceOpenRequest extends AgentRequestOptions {
+  root: string;
+}
+
+export interface RecentWorkspacesRequest extends AgentRequestOptions {}
+
 export interface ScanResult {
   workspaceId: string;
   root: string;
@@ -146,8 +152,12 @@ export interface VscodeOpenData {
   opened: boolean;
 }
 
+export interface AgentRequestOptions {
+  signal?: AbortSignal;
+}
+
 export interface AgentTransport {
-  request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<ApiEnvelope<T>>;
+  request<T>(method: 'GET' | 'POST', path: string, body?: unknown, options?: AgentRequestOptions): Promise<ApiEnvelope<T>>;
 }
 
 export interface AgentEnvelopeCall {
@@ -158,9 +168,9 @@ export interface AgentEnvelopeCall {
 
 export interface AgentClient {
   health(): Promise<ApiEnvelope<HealthData>>;
-  openWorkspace(req: { root: string }): Promise<ApiEnvelope<WorkspaceOpenResult>>;
+  openWorkspace(req: WorkspaceOpenRequest): Promise<ApiEnvelope<WorkspaceOpenResult>>;
   scanWorkspace(req: { workspaceId?: string; root?: string }): Promise<ApiEnvelope<ScanResult>>;
-  recentWorkspaces(): Promise<ApiEnvelope<RecentWorkspacesData>>;
+  recentWorkspaces(req?: RecentWorkspacesRequest): Promise<ApiEnvelope<RecentWorkspacesData>>;
   openInVscode(req: {
     path: string;
     line: number;
@@ -172,9 +182,21 @@ export interface AgentClient {
 export function createAgentClient(transport: AgentTransport): AgentClient {
   return {
     health: () => transport.request<HealthData>('GET', '/api/health'),
-    openWorkspace: (req) => transport.request<WorkspaceOpenResult>('POST', '/api/workspace/open', req),
+    openWorkspace: ({ root, signal }) =>
+      transport.request<WorkspaceOpenResult>(
+        'POST',
+        '/api/workspace/open',
+        { root },
+        signal === undefined ? undefined : { signal },
+      ),
     scanWorkspace: (req) => transport.request<ScanResult>('POST', '/api/workspace/scan', req),
-    recentWorkspaces: () => transport.request<RecentWorkspacesData>('GET', '/api/workspace/recent'),
+    recentWorkspaces: ({ signal } = {}) =>
+      transport.request<RecentWorkspacesData>(
+        'GET',
+        '/api/workspace/recent',
+        undefined,
+        signal === undefined ? undefined : { signal },
+      ),
     openInVscode: (req) => transport.request<VscodeOpenData>('POST', '/api/vscode/open', req),
   };
 }

@@ -6,7 +6,10 @@ import os
 import tempfile
 import unittest
 
-from _bootstrap import install
+try:
+    from _bootstrap import install  # noqa: E402
+except ImportError:  # pragma: no cover - root-level discovery only
+    from tests._bootstrap import install  # type: ignore[no-redef]
 
 install()
 
@@ -44,6 +47,14 @@ class SecurityTest(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, "ROOT_NOT_ALLOWED")
             finally:
                 os.rmdir(outer)
+
+    def test_root_slash_allows_subpaths_but_not_outside_roots(self) -> None:
+        self.assertEqual(ensure_allowed_root("/etc", ["/"]), "/etc")
+        self.assertEqual(relative_to("/", "/etc/passwd"), "etc/passwd")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(AgentError) as ctx:
+                ensure_allowed_root("/etc", [tmp])
+            self.assertEqual(ctx.exception.code, "ROOT_NOT_ALLOWED")
 
     def test_dotdot_is_path_escape(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

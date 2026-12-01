@@ -144,6 +144,10 @@ def project_name_valid(name: object) -> bool:
 
 
 def _is_within(root: str, target: str) -> bool:
-    root = root.rstrip("/") or "/"
-    target = target.rstrip("/") or "/"
-    return target == root or target.startswith(root + "/")
+    normalized_root = canonical_path(root)
+    normalized_target = canonical_path(target)
+    if normalized_root == "/":
+        return normalized_target.startswith("/")
+    if normalized_target == normalized_root:
+        return True
+    return normalized_target.startswith(normalized_root + "/")

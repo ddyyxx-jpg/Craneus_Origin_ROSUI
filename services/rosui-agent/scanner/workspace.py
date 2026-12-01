@@ -8,7 +8,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..param_index.yaml_index import index_yaml_file
-from ..security import canonical_path, relative_to, stable_id, workspace_id_for_root
+from ..security import (
+    AgentError,
+    canonical_path,
+    relative_to,
+    stable_id,
+    workspace_id_for_root,
+)
 from .launch_scanner import discover_launch_files, launch_diagnostics
 from .package_scanner import IGNORED_DIRS, discover_packages
 from .types import Diagnostic, LaunchInfo, ParamFileInfo, ParamSourceRef
@@ -79,9 +85,24 @@ def _discover_params(
                 continue
             absolute = canonical_path(path)
             package_name = _package_for_path(absolute, package_by_dir)
-            info, refs, notes = index_yaml_file(
-                root, absolute, package_name=package_name
-            )
+            try:
+                info, refs, notes = index_yaml_file(
+                    root, absolute, package_name=package_name
+                )
+            except AgentError as exc:
+                info, refs = _textual_yaml_fallback(root, absolute, package_name)
+                notes = [
+                    Diagnostic(
+                        id=stable_id(os.path.relpath(absolute, root), "yaml-parse-failed"),
+                        rule="yaml.parse",
+                        severity="warning",
+                        message=exc.message,
+                        file=absolute,
+                        line=None,
+                        column=None,
+                        hint=None,
+                    )
+                ]
             files[absolute] = info
             sources.extend(refs)
             diagnostics.extend(notes)
@@ -90,6 +111,13 @@ def _discover_params(
         sorted(sources, key=lambda item: (item.relativePath, item.line, item.column)),
         diagnostics,
     )
+
+
+def _textual_yaml_fallback(
+    root: str, path: str, package_name: str | None
+) -> tuple[Any, list[Any]]:
+    """Keep textual key indexing when safe YAML parsing is deliberately skipped."""
+    return index_yaml_file(root, path, package_name=package_name, parse_yaml=False)[:2]
 
 
 def _package_for_path(path: str, package_by_dir: dict[str, Any]) -> str | None:

@@ -8,6 +8,14 @@
 .workspace-row { padding: 4px 2px; font-size: 11px; border-bottom: 1px solid #262630; }
 .workspace-row-name { color: #8ec7ff; }
 .workspace-row-meta { color: #888; }
+.workspace-recent-button {
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
 .workspace-row button {
   margin-left: 6px;
   padding: 2px 6px;

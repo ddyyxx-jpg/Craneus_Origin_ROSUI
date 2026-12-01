@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import tempfile
@@ -9,19 +10,31 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 from pathlib import Path
 
-from _bootstrap import install
+try:
+    from _bootstrap import install  # noqa: E402
+except ImportError:  # pragma: no cover - root-level discovery only
+    from tests._bootstrap import install  # type: ignore[no-redef]
 
 install()
 
+from rosui_agent.api import vscode_routes  # noqa: E402
 from rosui_agent.api.vscode_routes import handle_vscode_request  # noqa: E402
+from rosui_agent.security import AgentError  # noqa: E402
 from rosui_agent.api.workspace_routes import (  # noqa: E402
     WORKSPACE_ROUTES,
     handle_workspace_request,
 )
 from rosui_agent.security import workspace_id_for_root  # noqa: E402
-from rosui_agent.server import HOST, PORT, RosuiAgent, create_server  # noqa: E402
+from rosui_agent.server import (  # noqa: E402
+    HOST,
+    PORT,
+    RosuiAgent,
+    _SOCKET_TIMEOUT_SECONDS,
+    create_server,
+)
 
 
 class FakeHeaders:
@@ -119,6 +132,40 @@ class RouteTest(unittest.TestCase):
             )
             self.assertEqual(bad["error"]["code"], "BAD_REQUEST")
 
+    def test_vscode_dry_run_never_looks_up_editor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = build_fixture(tmp)
+            target = os.path.join(root, "src", "pkg", "config", "params.yaml")
+            with mock.patch.object(
+                vscode_routes,
+                "_find_editor",
+                side_effect=AgentError("VSCODE_NOT_FOUND", "no editor installed"),
+            ):
+                dry = handle_vscode_request(
+                    "POST",
+                    "/api/vscode/open",
+                    {"path": target, "line": 3},
+                    options={"allowedRoots": [root]},
+                )
+            self.assertTrue(dry["ok"])
+            self.assertFalse(dry["data"]["opened"])
+            self.assertEqual(dry["data"]["command"][1], "-g")
+
+            with mock.patch.object(
+                vscode_routes, "_find_editor", return_value="/usr/bin/code"
+            ) as finder, mock.patch.object(vscode_routes.subprocess, "Popen") as popen:
+                real = handle_vscode_request(
+                    "POST",
+                    "/api/vscode/open",
+                    {"path": target, "line": 3, "dryRun": False},
+                    options={"allowedRoots": [root]},
+                )
+            self.assertTrue(real["ok"])
+            self.assertEqual(real["data"]["command"][0], "/usr/bin/code")
+            self.assertTrue(real["data"]["opened"])
+            finder.assert_called_once()
+            popen.assert_called_once()
+
     def test_server_token_envelope_and_loopback_bind(self) -> None:
         self.assertEqual((HOST, PORT), ("127.0.0.1", 8787))
         with tempfile.TemporaryDirectory() as tmp:
@@ -168,6 +215,100 @@ class RouteTest(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=2)
+
+
+class HttpFramingTest(unittest.TestCase):
+    """Cover HTTP framing hardening on an ephemeral loopback socket only."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = build_fixture(self.tmp.name)
+        self.agent = RosuiAgent([self.root], "token")
+        self.server = create_server(self.agent, port=0)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._stop_server)
+        self.port = self.server.server_address[1]
+
+    def _stop_server(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+
+    def _request(
+        self,
+        body: bytes,
+        headers: dict[str, str],
+    ) -> tuple[dict[str, Any], bool]:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        try:
+            connection.request("POST", "/api/workspace/scan", body=body, headers=headers)
+            response = connection.getresponse()
+            payload = json.loads(response.read().decode("utf-8"))
+            return payload, response.will_close
+        finally:
+            connection.close()
+
+    def _headers(self, length: object) -> dict[str, str]:
+        return {
+            "X-Rosui-Token": "token",
+            "Content-Type": "application/json",
+            "Content-Length": str(length),
+        }
+
+    def test_invalid_and_short_and_oversize_content_length(self) -> None:
+        for length in ("abc", "-1", str(1024 * 1024 + 1)):
+            with self.subTest(length=length):
+                payload, will_close = self._request(b"{}", self._headers(length))
+                self.assertEqual(payload["error"]["code"], "BAD_REQUEST")
+                self.assertTrue(will_close)
+
+        payload, will_close = self._request(b"{}", self._headers(10))
+        self.assertEqual(payload["error"]["code"], "BAD_REQUEST")
+        self.assertIn("body", payload["error"]["message"])
+        self.assertTrue(will_close)
+
+    def test_chunked_request_is_rejected_without_poisoning_next_request(self) -> None:
+        headers = self._headers(0)
+        headers["Transfer-Encoding"] = "chunked"
+        payload, will_close = self._request(b"3\r\n{}", headers)
+        self.assertEqual(payload["error"]["code"], "BAD_REQUEST")
+        self.assertIn("Transfer-Encoding", payload["error"]["message"])
+        self.assertTrue(will_close)
+
+    def test_dispatch_does_not_leak_absolute_paths(self) -> None:
+        secret_path = os.path.join(self.tmp.name, "secret-root")
+        with mock.patch.object(
+            RosuiAgent,
+            "_log_internal_error",
+        ) as log_error:
+            with mock.patch(
+                "rosui_agent.server.workspace_routes.handle_workspace_request",
+                side_effect=ValueError(f"boom at {secret_path}"),
+            ):
+                payload, _ = self._request(b"{}", self._headers(2))
+        self.assertEqual(payload["error"]["code"], "BAD_REQUEST")
+        self.assertNotIn("detail", payload["error"])
+        self.assertNotIn(secret_path, json.dumps(payload, ensure_ascii=False))
+        log_error.assert_called_once()
+
+    def test_short_body_times_out_without_long_listener(self) -> None:
+        self.assertEqual(_SOCKET_TIMEOUT_SECONDS, 15.0)
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        connection.putrequest("POST", "/api/workspace/scan", skip_host=False)
+        connection.putheader("Content-Length", "10")
+        connection.putheader("X-Rosui-Token", "token")
+        connection.putheader("Content-Type", "application/json")
+        connection.endheaders(message_body=b"{}")
+        try:
+            response = connection.getresponse()
+            payload = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(payload["error"]["code"], "BAD_REQUEST")
+            self.assertIn("body", payload["error"]["message"])
+            self.assertTrue(response.will_close)
+        finally:
+            connection.close()
 
 
 class DispatchRouteTest(unittest.TestCase):

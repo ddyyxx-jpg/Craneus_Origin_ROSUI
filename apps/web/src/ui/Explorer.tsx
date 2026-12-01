@@ -1,4 +1,4 @@
-import type { LaunchInfo, ParamFileInfo, ParamSourceRef } from '../services/agentClient';
+import type { LaunchInfo, ParamFileInfo, ParamSourceRef, RecentWorkspace } from '../services/agentClient';
 import type { WorkspaceRootView, WorkspaceState } from '../workspace/store';
 
 export interface WorkspaceRoot extends WorkspaceRootView {}
@@ -27,6 +27,24 @@ export const WORKSPACE_ROOTS: readonly WorkspaceRoot[] = [
 
 function isOpenable(value: string): boolean {
   return /^\/[\w./-]+$/.test(value);
+}
+
+function shortLabel(workspace: RecentWorkspace, roots: readonly WorkspaceRoot[]): string {
+  const byRoot = roots.find((root) => root.path === workspace.root);
+  if (byRoot) return byRoot.label;
+  const byId = roots.find((root) => root.id === workspace.workspaceId);
+  if (byId) return byId.label;
+  return workspace.label || workspace.workspaceId;
+}
+
+function resolveRecentId(
+  workspace: RecentWorkspace,
+  roots: readonly WorkspaceRoot[],
+): string | undefined {
+  const byRoot = roots.find((root) => root.path === workspace.root);
+  if (byRoot) return byRoot.id;
+  const byId = roots.find((root) => root.id === workspace.workspaceId);
+  return byId?.id;
 }
 
 function formatValue(value: unknown): string {
@@ -71,10 +89,40 @@ export function Explorer({
             onClick={() => onSelect?.(root.id)}
           >
             <span className="workspace-root-label">{root.label}</span>
-            <span className="workspace-root-path">{root.path}</span>
           </button>
         ))}
       </div>
+      {state.recent.length > 0 && (
+        <div className="workspace-group" data-testid="workspace-recent">
+          <div className="workspace-group-title">最近工作区</div>
+          {state.recent.map((workspace) => {
+            const targetId = resolveRecentId(workspace, roots);
+            const label = shortLabel(workspace, roots);
+            const content = (
+              <>
+                <span className="workspace-row-name">{label}</span>{' '}
+                <span className="workspace-row-meta">最近打开</span>
+              </>
+            );
+            return targetId ? (
+              <button
+                key={`${workspace.workspaceId}:${workspace.root}`}
+                type="button"
+                className="workspace-row workspace-recent-button"
+                data-testid="workspace-recent-item"
+                data-workspace-id={targetId}
+                onClick={() => onSelect?.(targetId)}
+              >
+                {content}
+              </button>
+            ) : (
+              <div key={`${workspace.workspaceId}:${workspace.root}`} className="workspace-row" data-testid="workspace-recent-item">
+                {content}
+              </div>
+            );
+          })}
+        </div>
+      )}
       <div className="explorer-section-title" data-testid="workspace-scan-status" data-state={state.status}>
         {state.status === 'loading' ? '扫描中…' : state.status === 'error' ? '扫描失败' : state.status === 'ready' ? '已扫描' : 'Packages'}
       </div>

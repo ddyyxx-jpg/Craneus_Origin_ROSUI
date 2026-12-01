@@ -1,9 +1,10 @@
-import type { AgentTransport, ApiEnvelope, ErrorCode } from './agentClient';
+import type { AgentRequestOptions, AgentTransport, ApiEnvelope, ErrorCode } from './agentClient';
 
 export interface HttpAgentTransportOptions {
   baseUrl: string;
   token: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
 const TOKEN_HEADER = 'X-Rosui-Token';
@@ -18,6 +19,10 @@ const ERROR_CODES: readonly ErrorCode[] = [
   'WRITE_DISABLED',
   'BAD_REQUEST',
 ];
+
+function isAbortError(cause: unknown): boolean {
+  return cause instanceof DOMException && cause.name === 'AbortError';
+}
 
 function error(code: ErrorCode, message: string, detail?: unknown): ApiEnvelope<never> {
   return detail === undefined
@@ -61,14 +66,33 @@ export function createHttpAgentTransport(options: HttpAgentTransportOptions): Ag
     throw new TypeError('createHttpAgentTransport requires a fetch implementation');
   }
   const { token } = options;
+  const configuredTimeout = options.timeoutMs ?? 10_000;
+  const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 10_000;
 
   return {
-    async request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<ApiEnvelope<T>> {
+    async request<T>(
+      method: 'GET' | 'POST',
+      path: string,
+      body?: unknown,
+      options?: AgentRequestOptions,
+    ): Promise<ApiEnvelope<T>> {
       const headers: Record<string, string> = {
         Accept: 'application/json',
         [TOKEN_HEADER]: token,
       };
-      const init: RequestInit = { method, headers };
+      const timeoutController = new AbortController();
+      let timedOut = false;
+      const abortByCaller = (): void => timeoutController.abort();
+      if (options?.signal) {
+        if (options.signal.aborted) timeoutController.abort();
+        else options.signal.addEventListener('abort', abortByCaller, { once: true });
+      }
+      const timeoutId = setTimeout(() => {
+        timedOut = true;
+        timeoutController.abort();
+      }, timeoutMs);
+
+      const init: RequestInit = { method, headers, signal: timeoutController.signal };
       if (method === 'POST') {
         headers['Content-Type'] = 'application/json';
         init.body = JSON.stringify(body ?? {});
@@ -78,45 +102,61 @@ export function createHttpAgentTransport(options: HttpAgentTransportOptions): Ag
       try {
         response = await fetchImpl(`${baseUrl}${path}`, init);
       } catch (cause) {
+        clearTimeout(timeoutId);
+        options?.signal?.removeEventListener('abort', abortByCaller);
+        if (timedOut) return error('BAD_REQUEST', 'agent request timed out', { timeoutMs });
+        if (options?.signal?.aborted || isAbortError(cause)) {
+          throw cause instanceof Error
+            ? cause
+            : new DOMException('Aborted', 'AbortError');
+        }
         return error('BAD_REQUEST', 'agent network request failed', {
           message: cause instanceof Error ? cause.message : String(cause),
         });
       }
 
-      let payload: unknown;
       try {
-        payload = await response.json();
-      } catch (cause) {
-        return error('BAD_REQUEST', 'agent response is not valid JSON', {
-          status: response.status,
-          message: cause instanceof Error ? cause.message : String(cause),
-        });
-      }
-      if (!isRecord(payload)) {
-        return mapHttpStatus(response.status, undefined, undefined);
-      }
-
-      const { ok, data, error: responseError } = payload;
-      if (ok === true && (!('error' in payload) || responseError === undefined)) {
-        if (!response.ok) return mapHttpStatus(response.status, responseError, 'success envelope with non-2xx status');
-        if (!('data' in payload)) return error('BAD_REQUEST', 'agent response envelope is missing data');
-        return { ok: true, data: data as T };
-      }
-      if (ok === false && isRecord(responseError) && typeof responseError.code === 'string') {
-        if (
-          typeof responseError.message !== 'string' ||
-          !(ERROR_CODES as readonly string[]).includes(responseError.code) ||
-          'data' in payload
-        ) {
-          return error('BAD_REQUEST', 'agent response envelope is invalid', { status: response.status });
+        let payload: unknown;
+        try {
+          payload = await response.json();
+        } catch (cause) {
+          return error('BAD_REQUEST', 'agent response is not valid JSON', {
+            status: response.status,
+            message: cause instanceof Error ? cause.message : String(cause),
+          });
         }
-        return error(
-          responseError.code as ErrorCode,
-          responseError.message,
-          responseError.detail,
-        );
+        if (!isRecord(payload)) {
+          return mapHttpStatus(response.status, undefined, undefined);
+        }
+
+        if (timedOut || options?.signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        const { ok, data, error: responseError } = payload;
+        if (ok === true && (!('error' in payload) || responseError === undefined)) {
+          if (!response.ok) return mapHttpStatus(response.status, responseError, 'success envelope with non-2xx status');
+          if (!('data' in payload)) return error('BAD_REQUEST', 'agent response envelope is missing data');
+          return { ok: true, data: data as T };
+        }
+        if (ok === false && isRecord(responseError) && typeof responseError.code === 'string') {
+          if (
+            typeof responseError.message !== 'string' ||
+            !(ERROR_CODES as readonly string[]).includes(responseError.code) ||
+            'data' in payload
+          ) {
+            return error('BAD_REQUEST', 'agent response envelope is invalid', { status: response.status });
+          }
+          return error(
+            responseError.code as ErrorCode,
+            responseError.message,
+            responseError.detail,
+          );
+        }
+        return mapHttpStatus(response.status, undefined, undefined);
+      } finally {
+        clearTimeout(timeoutId);
+        options?.signal?.removeEventListener('abort', abortByCaller);
       }
-      return mapHttpStatus(response.status, undefined, undefined);
     },
   };
 }

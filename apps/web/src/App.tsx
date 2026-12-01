@@ -110,6 +110,8 @@ export function App() {
   const [selectedPort, setSelectedPort] = useState<SelectedPort | null>(null);
   const [localToast, setLocalToast] = useState('');
   const [workspaceState, setWorkspaceState] = useState(() => initialWorkspaceState(WORKSPACE_ROOTS));
+  const workspaceStateRef = useRef(workspaceState);
+  workspaceStateRef.current = workspaceState;
   const dispatchWorkspace = (action: Parameters<typeof workspaceReducer>[1]): void => {
     setWorkspaceState((previous) => workspaceReducer(previous, action));
   };
@@ -124,6 +126,7 @@ export function App() {
       initialWorkspaceState(WORKSPACE_ROOTS),
       dispatchWorkspace,
       createAgentClient(transport),
+      () => workspaceStateRef.current,
     );
   }
   const workspaceController = workspaceControllerRef.current;
@@ -381,7 +384,9 @@ export function App() {
   }, [workspaceController.client, pushToast]);
 
   useEffect(() => {
+    void workspaceController.loadRecent();
     void workspaceController.loadActiveRoot();
+    return () => workspaceController.dispose();
   }, [workspaceController, workspaceState.activeId]);
 
   useEffect(() => {

@@ -1,5 +1,6 @@
 import type {
   AgentEnvelopeCall,
+  AgentRequestOptions,
   ApiEnvelope,
   HealthData,
   ParamSourceRef,
@@ -127,7 +128,13 @@ export function createMockAgentTransport(): MockAgentTransport {
   const calls: AgentEnvelopeCall[] = [];
   return {
     calls,
-    request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<ApiEnvelope<T>> {
+    request<T>(
+      method: 'GET' | 'POST',
+      path: string,
+      body?: unknown,
+      options?: AgentRequestOptions,
+    ): Promise<ApiEnvelope<T>> {
+      void options;
       calls.push({ method, path, body });
       if (path === '/api/health') {
         return Promise.resolve(
@@ -183,10 +190,9 @@ export function createMockAgentTransport(): MockAgentTransport {
         );
       }
       if (path === '/api/workspace/recent') {
-        const first = MOCK_ROOTS[0];
         return Promise.resolve(
           success({
-            workspaces: first ? recentFor(first.path, rootId(first.path)) : [],
+            workspaces: MOCK_ROOTS.map((root) => recentFor(root.path, rootId(root.path))),
             configPath: '/home/ddyyxx/.config/rosui/workspaces.json',
           }) as ApiEnvelope<T>,
         );

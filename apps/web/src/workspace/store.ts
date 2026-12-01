@@ -23,7 +23,8 @@ export type WorkspaceAction =
   | { type: 'load-start'; notice: string }
   | { type: 'snapshot'; snapshot: WorkspaceSnapshot; recent: readonly WorkspaceState['recent'][number][]; notice: string }
   | { type: 'recent'; recent: readonly WorkspaceState['recent'][number][] }
-  | { type: 'error'; notice: string };
+  | { type: 'error'; notice: string }
+  | { type: 'load-error'; notice: string };
 
 export function initialWorkspaceState(
   roots: readonly WorkspaceRootView[],
@@ -59,6 +60,14 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
       return { ...state, recent: action.recent };
     case 'error':
       return { ...state, notice: action.notice, status: 'error' };
+    case 'load-error':
+      return {
+        ...state,
+        snapshot: null,
+        diagnostics: [],
+        notice: action.notice,
+        status: 'error',
+      };
   }
 }
 
@@ -82,24 +91,49 @@ export interface WorkspaceController {
   selectRoot(id: string): void;
   loadActiveRoot(): Promise<void>;
   openSource(source: ParamSourceRef): Promise<void>;
+  loadRecent(): Promise<void>;
+  dispose(): void;
 }
 
 export function createWorkspaceController(
   state: WorkspaceState,
   dispatch: (action: WorkspaceAction) => void,
   client: AgentClient = createAgentClient(createMockAgentTransport()),
+  getState: () => WorkspaceState = () => state,
+  recentController: AbortController = new AbortController(),
 ): WorkspaceController {
+  const pending = new Map<number, AbortController>();
+  let generation = 0;
+
+  function finish(requestId: number): void {
+    if (pending.get(requestId) !== undefined) pending.delete(requestId);
+  }
+
+  function isStale(requestId: number, currentGeneration: number): boolean {
+    return currentGeneration !== generation || !pending.has(requestId);
+  }
+
   return {
     client,
     selectRoot(id) {
+      generation += 1;
+      for (const controller of pending.values()) controller.abort();
+      pending.clear();
       dispatch({ type: 'select', id });
     },
     async loadActiveRoot() {
-      const root = state.roots.find((item) => item.id === state.activeId);
+      const current = getState();
+      const root = current.roots.find((item) => item.id === current.activeId);
       if (!root) return;
+      const requestId = ++generation;
+      const controller = new AbortController();
+      pending.set(requestId, controller);
       dispatch({ type: 'load-start', notice: `正在扫描工作区：${root.label}` });
       try {
-        const opened = await unwrap(await client.openWorkspace({ root: root.path }));
+        const opened = await unwrap(
+          await client.openWorkspace({ root: root.path, signal: controller.signal }),
+        );
+        if (isStale(requestId, generation)) return;
         dispatch({
           type: 'snapshot',
           snapshot: opened.snapshot,
@@ -107,7 +141,10 @@ export function createWorkspaceController(
           notice: `已扫描 ${opened.snapshot.packages.length} 个包 / ${opened.snapshot.paramSources.length} 个参数源（Phase 2 mock）`,
         });
       } catch (error) {
-        dispatch({ type: 'error', notice: `扫描失败：${failureMessage(error)}` });
+        if (isStale(requestId, generation)) return;
+        dispatch({ type: 'load-error', notice: `扫描失败：${failureMessage(error)}` });
+      } finally {
+        finish(requestId);
       }
     },
     async openSource(source) {
@@ -123,6 +160,22 @@ export function createWorkspaceController(
       } catch (error) {
         dispatch({ type: 'error', notice: `打开参数源失败：${failureMessage(error)}` });
       }
+    },
+    async loadRecent() {
+      try {
+        const recent = await unwrap(await client.recentWorkspaces({ signal: recentController.signal }));
+        if (!recentController.signal.aborted) {
+          dispatch({ type: 'recent', recent: recent.workspaces });
+        }
+      } catch {
+        // Recent workspaces are supplementary; a failure must not alter scan status/snapshot.
+      }
+    },
+    dispose() {
+      generation += 1;
+      for (const controller of pending.values()) controller.abort();
+      pending.clear();
+      recentController.abort();
     },
   };
 }

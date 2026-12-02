@@ -4,6 +4,7 @@ import {
   type AgentRequestOptions,
   type AgentTransport,
   type ApiEnvelope,
+  type RecentWorkspace,
   type WorkspaceOpenResult,
 } from '../services/agentClient';
 import { createMockAgentTransport, MOCK_ROOTS } from './mockTransport';
@@ -55,7 +56,11 @@ function openResult(root: string, workspaceId = `mock-${root}`): WorkspaceOpenRe
 }
 
 class DeferredOpenTransport implements AgentTransport {
+  deferRecentResponses = false;
   readonly requests: Array<{ root: string; signal?: AbortSignal }> = [];
+  readonly recentSignals: Array<AbortSignal | undefined> = [];
+  readonly recentRequests: Array<{ path: string; signal?: AbortSignal }> = [];
+  readonly pendingRecent: Array<Deferred<ApiEnvelope<{ workspaces: RecentWorkspace[]; configPath: string }>>> = [];
   private readonly pending: Array<Deferred<ApiEnvelope<WorkspaceOpenResult>>> = [];
 
   request<T>(
@@ -65,14 +70,20 @@ class DeferredOpenTransport implements AgentTransport {
     options?: AgentRequestOptions,
   ): Promise<ApiEnvelope<T>> {
     if (method === 'GET' && path === '/api/workspace/recent') {
-      return Promise.resolve(
+      this.recentRequests.push({ path, signal: options?.signal });
+      this.recentSignals.push(options?.signal);
+      const next = deferred<ApiEnvelope<{ workspaces: RecentWorkspace[]; configPath: string }>>();
+      this.pendingRecent.push(next);
+      if (this.deferRecentResponses) return next.promise as Promise<ApiEnvelope<T>>;
+      next.resolve(
         success({
           workspaces: [
             { workspaceId: 'mock-nav2027_ws', root: MOCK_ROOTS[0].path, label: 'nav2027_ws', lastOpenedAt: '2026-12-01T00:00:00Z' },
           ],
           configPath: '/tmp/workspaces.json',
-        }) as ApiEnvelope<T>,
+        }),
       );
+      return next.promise as Promise<ApiEnvelope<T>>;
     }
     if (method !== 'POST' || path !== '/api/workspace/open') {
       return Promise.resolve({ ok: false, error: { code: 'BAD_REQUEST', message: 'unexpected route' } });
@@ -98,6 +109,21 @@ class DeferredOpenTransport implements AgentTransport {
 
   abortSignal(index: number): AbortSignal | undefined {
     return this.requests[index]?.signal;
+  }
+
+  recentAbortSignal(index: number): AbortSignal | undefined {
+    return this.recentSignals[index];
+  }
+
+  settleRecent(index: number, workspaces: readonly RecentWorkspace[]): void {
+    const item = this.pendingRecent[index];
+    if (!item) throw new Error(`missing pending recent request ${index}`);
+    item.resolve(
+      success({
+        workspaces: [...workspaces],
+        configPath: '/tmp/workspaces.json',
+      }),
+    );
   }
 }
 
@@ -256,5 +282,88 @@ describe('workspace controller race handling', () => {
     expect(state().recent.map((item) => item.workspaceId)).toEqual(['mock-nav2027_ws']);
     expect(state().status).toBe('idle');
     expect(state().notice).toContain('Phase 2');
+  });
+
+  it('aborts only the in-flight recent request on dispose and keeps later loads working', async () => {
+    const first = new DeferredOpenTransport();
+    const firstCase = controllerWith(first);
+
+    const inFlight = firstCase.controller.loadRecent();
+    expect(first.recentAbortSignal(0)?.aborted).toBe(false);
+    firstCase.controller.dispose();
+    expect(first.recentAbortSignal(0)?.aborted).toBe(true);
+    await inFlight;
+    expect(firstCase.state().recent).toEqual([]);
+
+    const second = new DeferredOpenTransport();
+    const secondCase = controllerWith(second);
+    await secondCase.controller.loadRecent();
+    expect(second.recentAbortSignal(0)?.aborted).toBe(false);
+    expect(secondCase.state().recent.map((item) => item.workspaceId)).toEqual(['mock-nav2027_ws']);
+  });
+
+  it('uses a fresh recent signal after activeId cleanup', async () => {
+    const transport = new DeferredOpenTransport();
+    const { controller, state } = controllerWith(transport);
+
+    await controller.loadRecent();
+    controller.selectRoot('adaptive_lio_ws');
+    controller.dispose();
+    await controller.loadRecent();
+
+    expect(transport.recentRequests).toHaveLength(2);
+    expect(transport.recentAbortSignal(0)).toBeDefined();
+    expect(transport.recentAbortSignal(1)).toBeDefined();
+    expect(transport.recentAbortSignal(0)).not.toBe(transport.recentAbortSignal(1));
+    expect(transport.recentAbortSignal(1)?.aborted).toBe(false);
+    expect(state().recent.map((item) => item.workspaceId)).toEqual(['mock-nav2027_ws']);
+  });
+
+  it('ignores a stale recent response that resolves after a newer one', async () => {
+    const transport = new DeferredOpenTransport();
+    transport.deferRecentResponses = true;
+    const { controller, state } = controllerWith(transport);
+
+    const older = controller.loadRecent();
+    const newer = controller.loadRecent();
+    expect(transport.recentAbortSignal(0)).not.toBe(transport.recentAbortSignal(1));
+    expect(transport.recentAbortSignal(0)?.aborted).toBe(false);
+    expect(transport.recentAbortSignal(1)?.aborted).toBe(false);
+
+    const newerResult: RecentWorkspace = {
+      workspaceId: 'newer_ws',
+      root: '/tmp/newer_ws',
+      label: 'newer_ws',
+      lastOpenedAt: '2026-12-02T00:00:00Z',
+    };
+    const olderResult: RecentWorkspace = {
+      workspaceId: 'older_ws',
+      root: '/tmp/older_ws',
+      label: 'older_ws',
+      lastOpenedAt: '2026-12-01T00:00:00Z',
+    };
+    transport.settleRecent(1, [newerResult]);
+    await newer;
+    expect(state().recent.map((item) => item.workspaceId)).toEqual(['newer_ws']);
+
+    transport.settleRecent(0, [olderResult]);
+    await older;
+    expect(state().recent.map((item) => item.workspaceId)).toEqual(['newer_ws']);
+  });
+
+  it('ignores a newer recent response invalidated by dispose', async () => {
+    const transport = new DeferredOpenTransport();
+    transport.deferRecentResponses = true;
+    const { controller, state } = controllerWith(transport);
+
+    const inFlight = controller.loadRecent();
+    controller.dispose();
+    expect(transport.recentAbortSignal(0)?.aborted).toBe(true);
+    transport.settleRecent(0, [
+      { workspaceId: 'stale_ws', root: '/tmp/stale_ws', label: 'stale_ws', lastOpenedAt: '2026-12-01T00:00:00Z' },
+    ]);
+    await inFlight;
+
+    expect(state().recent).toEqual([]);
   });
 });

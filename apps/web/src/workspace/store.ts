@@ -100,10 +100,11 @@ export function createWorkspaceController(
   dispatch: (action: WorkspaceAction) => void,
   client: AgentClient = createAgentClient(createMockAgentTransport()),
   getState: () => WorkspaceState = () => state,
-  recentController: AbortController = new AbortController(),
 ): WorkspaceController {
   const pending = new Map<number, AbortController>();
   let generation = 0;
+  let activeRecentController: AbortController | null = null;
+  let recentGeneration = 0;
 
   function finish(requestId: number): void {
     if (pending.get(requestId) !== undefined) pending.delete(requestId);
@@ -162,20 +163,33 @@ export function createWorkspaceController(
       }
     },
     async loadRecent() {
+      // 每次请求持有自己的 controller 和 generation：新请求取代旧请求，
+      // 旧响应即使晚到也不会 dispatch；dispose 同样使所有在途请求失效。
+      const currentRecentGeneration = ++recentGeneration;
+      const recentController = new AbortController();
+      activeRecentController = recentController;
       try {
         const recent = await unwrap(await client.recentWorkspaces({ signal: recentController.signal }));
-        if (!recentController.signal.aborted) {
+        if (
+          currentRecentGeneration === recentGeneration &&
+          activeRecentController === recentController &&
+          !recentController.signal.aborted
+        ) {
           dispatch({ type: 'recent', recent: recent.workspaces });
         }
       } catch {
         // Recent workspaces are supplementary; a failure must not alter scan status/snapshot.
+      } finally {
+        if (activeRecentController === recentController) activeRecentController = null;
       }
     },
     dispose() {
       generation += 1;
+      recentGeneration += 1;
       for (const controller of pending.values()) controller.abort();
       pending.clear();
-      recentController.abort();
+      activeRecentController?.abort();
+      activeRecentController = null;
     },
   };
 }

@@ -133,6 +133,36 @@ class ScannerTest(unittest.TestCase):
             notes = [item for item in snapshot["diagnostics"] if item["rule"] == "yaml.parse"]
             self.assertTrue(notes)
             self.assertIn("alias", notes[0]["message"].lower())
+            self.assertNotIn(tmp, notes[0]["message"])
+            info = next(
+                item for item in snapshot["parameterFiles"]
+                if item["relativePath"] == "src/bomb_pkg/config/bomb.yaml"
+            )
+            self.assertEqual(info["parseStatus"], "partial")
+            self.assertGreaterEqual(info["paramCount"], 1)
+            key_paths = {item["keyPath"] for item in snapshot["paramSources"]}
+            self.assertIn("a", key_paths)
+
+    def test_oversized_yaml_scanner_falls_back_to_partial_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / "src" / "large_pkg"
+            (package / "config").mkdir(parents=True)
+            path = package / "config" / "large.yaml"
+            path.write_text("node:\n  gain: 1\n" + ("# padding\n" * 20_001), encoding="utf-8")
+
+            snapshot, _ = scan_workspace(tmp)
+            info = next(
+                item for item in snapshot["parameterFiles"]
+                if item["relativePath"] == "src/large_pkg/config/large.yaml"
+            )
+            self.assertEqual(info["parseStatus"], "partial")
+            self.assertEqual(info["paramCount"], 2)
+            notes = [item for item in snapshot["diagnostics"] if item["rule"] == "yaml.parse"]
+            self.assertTrue(notes)
+            self.assertIn("exceeds", notes[0]["message"])
+            self.assertNotIn(tmp, notes[0]["message"])
+            key_paths = {item["keyPath"] for item in snapshot["paramSources"]}
+            self.assertIn("node.gain", key_paths)
 
     def test_source_id_stable_across_rescan(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

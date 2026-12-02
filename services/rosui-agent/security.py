@@ -72,18 +72,41 @@ def normalize_roots(roots: Iterable[os.PathLike[str] | str]) -> list[str]:
 
 
 def check_token(headers: object, expected: str | None) -> None:
-    """Require an exact ``X-Rosui-Token``; fail closed without configuration.
+    """Require exactly one valid ``X-Rosui-Token`` header.
 
     The contract makes the token mandatory for every ``/api/*`` request,
     including health.  A missing, empty or non-string expected token must
-    never turn authentication into allow-all.
+    never turn authentication into allow-all.  Repeated token headers are
+    rejected outright rather than resolved by an ambiguous first/last rule.
     """
     if not isinstance(expected, str) or not expected.strip():
         raise AgentError("UNAUTHORIZED", "agent token is not configured")
-    get = getattr(headers, "get", None)
-    supplied = get(_TOKEN_HEADER) if callable(get) else None
+    supplied_values = _header_values(headers, _TOKEN_HEADER)
+    if len(supplied_values) != 1:
+        raise AgentError("UNAUTHORIZED", "missing or invalid X-Rosui-Token")
+    supplied = supplied_values[0]
     if not isinstance(supplied, str) or not hmac.compare_digest(supplied, expected):
         raise AgentError("UNAUTHORIZED", "missing or invalid X-Rosui-Token")
+
+
+def _header_values(headers: object, name: str) -> list[object]:
+    """Read all values of *name* from common header objects, without guessing."""
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        values = get_all(name)
+    else:
+        get = getattr(headers, "get", None)
+        if not callable(get):
+            return []
+        value = get(name)
+        if value is None:
+            return []
+        values = value if isinstance(value, list) else [value]
+    if isinstance(values, (str, bytes)):
+        return [values]
+    if isinstance(values, (list, tuple)):
+        return list(values)
+    return [values]
 
 
 def check_relative_path(path: str) -> str:

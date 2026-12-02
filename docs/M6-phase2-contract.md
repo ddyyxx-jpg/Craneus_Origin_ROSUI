@@ -1,7 +1,7 @@
 # M6 Phase 2-M1 契约冻结（workspace-agent）
 
-> 状态：冻结 M1 契约。本文只定义跨子代理边界、HTTP/DTO/`.rosui` scaffold/前端客户端接口与门禁。
-> 基线：`feat/m6-phase2-workspace-agent` @ `865b1cf`；契约版本 `M1 / protocol 1`。字段增删或语义变更须开新版本并由 lead 批准。
+> 状态：冻结 M1 契约。本文只定义跨子代理边界、HTTP/DTO/`.rosui` scaffold/前端客户端接口与门禁。**M1 协议不变**。
+> 契约基线：`feat/m6-phase2-workspace-agent` 初版 @ `865b1cf`；PR #8 已推送过 `96ba170`，两轮 review 全部 P2 已复核/修复，`p2-gate-final5` 组合 `GATE_PASS`，随后按用户授权做普通 commit + push 更新 PR #8、不 merge，最终 head 以 PR #8 `headRefOid` 为准；契约版本 `M1 / protocol 1`。字段增删或语义变更须开新版本并由 lead 批准。
 
 ## 1. 范围与非范围
 
@@ -91,6 +91,7 @@ export interface ScanResult {
 - Base `http://127.0.0.1:8787`，仅 loopback，禁止 `0.0.0.0`；所有 `/api/*` 必须带 `X-Rosui-Token`（缺失/错误 → `UNAUTHORIZED`），health 也要求 token。
 - 只允许 `Content-Type: application/json`；响应 `application/json; charset=utf-8`。统一 envelope `{ ok, data?, error? }`：成功带 `data` 无 `error`，失败带 `error` 无 `data`。非 JSON / 未知字段 / 类型错误 / 缺必填 → `BAD_REQUEST`。
 - HTTP 状态：`BAD_REQUEST/PROJECT_INVALID=400`、`UNAUTHORIZED=401`、`ROOT_NOT_ALLOWED/PATH_ESCAPE/WRITE_DISABLED=403`、`NOT_FOUND=404`、`VSCODE_NOT_FOUND=409`、`SCAN_FAILED=500`。
+- **transport 本地错误映射（M1 协议不变）**：`HttpAgentTransport` 的 timeout / network / JSON parse 等本地失败继续返回本契约已有的 `BAD_REQUEST` envelope；不新增 `TIMEOUT`/`UNAVAILABLE` ErrorCode，不改 M1/protocol 1 的 ErrorCode 集合，服务端响应仍按本节 envelope/ErrorCode。**理由**：避免为 transport 本地故障破坏冻结协议。
 
 **`GET /api/health`** — 无 body。data：`{ protocol: 1; mode: 'm1'; version: string; allowedRoots: string[]; dryRunOnly: true }`；`allowedRoots` 每项为 realpath 绝对路径。
 
@@ -191,4 +192,4 @@ Python unittest 覆盖：root 白名单、realpath/PATH_ESCAPE、token、DTO 序
 
 **已冻结**：① M1 只读扫描 + scaffold，不写 ROSWORK、不写回 YAML，`WRITE_DISABLED` 为显式错误码；② `WorkspaceSnapshot` 同时保留全量规范列表与 `PackageInfo` 内列表，按 `id` 判等；③ `ParamSourceRef.line/column` 强制 1-based 且必填，可直接喂 `code -g`；④ token 只经 transport 注入，前端仓库/bundle 零 token；⑤ project/sidecar 具体 API 由 WS-C 定义，但落盘字段与 envelope 先冻结；⑥ VSCode 默认 dry-run，真实 spawn 是可观测 opt-in 且不改源文件。
 
-**未决（不阻塞冻结）**：WS-C 的 `/api/project/*` 路由名与组合接口形式待其定义，不得违背 §3/§4；`dryRun=false` 的 UI 确认入口由 WS-B 设计，M1 只冻结请求语义与返回形状；M2 YAML 写回的备份命名细化沿用 §4.7，如需更强幂等键须新版本契约；真机 smoke（真扫 `/home/ddyyxx/ROSWORK`）不进默认 e2e，执行需用户当前对话明确授权。
+**未决（不阻塞冻结）**：WS-C 的 `/api/project/*` 路由名与组合接口形式待其定义，不得违背 §3/§4；`dryRun=false` 的 UI 确认入口由 WS-B 设计，M1 只冻结请求语义与返回形状；M2 YAML 写回的备份命名细化沿用 §4.7，如需更强幂等键须新版本契约；真机 smoke（真扫 `/home/ddyyxx/ROSWORK`）不进默认 e2e，执行需用户当前对话明确授权；M2 候选范围另见 `docs/M6-phase2-m2-plan.md`（候选，待 lead 终审），当前不改变 M1/protocol 1。

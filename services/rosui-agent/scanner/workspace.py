@@ -91,6 +91,7 @@ def _discover_params(
                 )
             except AgentError as exc:
                 info, refs = _textual_yaml_fallback(root, absolute, package_name)
+                info.parseStatus = "partial"
                 notes = [
                     Diagnostic(
                         id=stable_id(os.path.relpath(absolute, root), "yaml-parse-failed"),

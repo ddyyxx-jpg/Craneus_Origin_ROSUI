@@ -25,11 +25,21 @@ from rosui_agent.security import (  # noqa: E402
 
 
 class FakeHeaders:
-    def __init__(self, values: dict[str, str]) -> None:
+    def __init__(self, values: dict[str, str | list[str]]) -> None:
         self.values = values
 
-    def get(self, key: str) -> str | None:
+    def get(self, key: str) -> str | list[str] | None:
         return self.values.get(key)
+
+
+class MultiHeaders(FakeHeaders):
+    """Header object exposing every value via ``get_all``."""
+
+    def get_all(self, key: str) -> list[str]:
+        value = self.values.get(key)
+        if value is None:
+            return []
+        return value if isinstance(value, list) else [value]
 
 
 class SecurityTest(unittest.TestCase):
@@ -79,6 +89,31 @@ class SecurityTest(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "UNAUTHORIZED")
         with self.assertRaises(AgentError):
             check_token(FakeHeaders({"X-Rosui-Token": "wrong"}), "s3cret")
+
+    def test_duplicate_token_headers_are_rejected(self) -> None:
+        for headers in (
+            MultiHeaders({"X-Rosui-Token": ["s3cret", "bad"]}),
+            MultiHeaders({"X-Rosui-Token": ["bad", "s3cret"]}),
+            MultiHeaders({"X-Rosui-Token": ["s3cret", "s3cret"]}),
+            FakeHeaders({"X-Rosui-Token": ["s3cret", "bad"]}),
+        ):
+            with self.subTest(headers=headers.values):
+                with self.assertRaises(AgentError) as ctx:
+                    check_token(headers, "s3cret")
+                self.assertEqual(ctx.exception.code, "UNAUTHORIZED")
+        check_token(MultiHeaders({"X-Rosui-Token": ["s3cret"]}), "s3cret")
+
+    def test_duplicate_token_headers_over_real_http_message(self) -> None:
+        from http.client import HTTPMessage  # noqa: PLC0415
+
+        for values in (["s3cret", "bad"], ["bad", "s3cret"]):
+            with self.subTest(values=values):
+                headers = HTTPMessage()
+                for value in values:
+                    headers.add_header("X-Rosui-Token", value)
+                with self.assertRaises(AgentError) as ctx:
+                    check_token(headers, "s3cret")
+                self.assertEqual(ctx.exception.code, "UNAUTHORIZED")
 
     def test_token_missing_configuration_fails_closed(self) -> None:
         """An unset/empty/blank expected token must never allow requests."""

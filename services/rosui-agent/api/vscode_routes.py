@@ -35,8 +35,8 @@ def handle_vscode_request(
         raise AgentError("NOT_FOUND", "unknown vscode route")
     except AgentError as exc:
         return exc.to_envelope()
-    except (OSError, ValueError, TypeError) as exc:
-        return error_envelope("BAD_REQUEST", "invalid vscode request", str(exc))
+    except (OSError, ValueError, TypeError):
+        return error_envelope("BAD_REQUEST", "invalid vscode request")
 
 
 def _open(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
@@ -76,7 +76,7 @@ def _open(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
     try:
         subprocess.Popen(command, close_fds=True, start_new_session=True)
     except OSError as exc:
-        raise AgentError("VSCODE_NOT_FOUND", f"failed to launch editor: {exc}") from exc
+        raise AgentError("VSCODE_NOT_FOUND", "failed to launch editor") from exc
     return response(command, True)
 
 

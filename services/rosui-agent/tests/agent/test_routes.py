@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -20,7 +21,12 @@ except ImportError:  # pragma: no cover - root-level discovery only
 
 install()
 
-from rosui_agent.api import vscode_routes  # noqa: E402
+from rosui_agent.api import (  # noqa: E402
+    project_routes,
+    vscode_routes,
+    workspace_routes,
+)
+from rosui_agent.api.project_routes import ProjectApiError  # noqa: E402
 from rosui_agent.api.vscode_routes import handle_vscode_request  # noqa: E402
 from rosui_agent.security import AgentError  # noqa: E402
 from rosui_agent.api.workspace_routes import (  # noqa: E402
@@ -277,6 +283,46 @@ class HttpFramingTest(unittest.TestCase):
         self.assertIn("Transfer-Encoding", payload["error"]["message"])
         self.assertTrue(will_close)
 
+    def test_options_returns_json_error_without_cors_or_keepalive(self) -> None:
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        try:
+            connection.request(
+                "OPTIONS",
+                "/api/health",
+                headers={"X-Rosui-Token": "token"},
+            )
+            response = connection.getresponse()
+            body = response.read().decode("utf-8")
+            self.assertEqual(response.status, 400)
+            self.assertEqual(response.getheader("Content-Type"), "application/json; charset=utf-8")
+            self.assertEqual(response.getheader("Content-Length"), str(len(body.encode("utf-8"))))
+            self.assertEqual(response.getheader("Connection"), "close")
+            self.assertTrue(response.will_close)
+            self.assertNotIn("Access-Control-Allow-Origin", response.headers)
+            self.assertNotIn("token", body.lower())
+            payload = json.loads(body)
+            self.assertEqual(payload["error"]["code"], "BAD_REQUEST")
+            self.assertIn("OPTIONS", payload["error"]["message"])
+            self.assertNotIn("data", payload)
+        finally:
+            connection.close()
+
+    def test_duplicate_token_headers_are_rejected_over_http(self) -> None:
+        for values in (["token", "bad"], ["bad", "token"], ["token", "token"]):
+            with self.subTest(values=values):
+                connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+                try:
+                    connection.putrequest("GET", "/api/health")
+                    for value in values:
+                        connection.putheader("X-Rosui-Token", value)
+                    connection.endheaders()
+                    response = connection.getresponse()
+                    payload = json.loads(response.read().decode("utf-8"))
+                    self.assertEqual(response.status, 401)
+                    self.assertEqual(payload["error"]["code"], "UNAUTHORIZED")
+                finally:
+                    connection.close()
+
     def test_dispatch_does_not_leak_absolute_paths(self) -> None:
         secret_path = os.path.join(self.tmp.name, "secret-root")
         with mock.patch.object(
@@ -358,6 +404,54 @@ class DispatchRouteTest(unittest.TestCase):
             status, envelope = agent.dispatch("GET", "/api/workspace/scan", headers)
             self.assertEqual((status, envelope["error"]["code"]), (404, "NOT_FOUND"))
 
+    def test_route_dispatchers_do_not_leak_absolute_paths(self) -> None:
+        secret_path = "/tmp/rosui-secret-leak-check/does-not-exist"
+        error = OSError(f"boom at {secret_path}")
+        cases = (
+            (
+                workspace_routes.handle_workspace_request,
+                "POST",
+                "/api/workspace/scan",
+                {"root": "/tmp"},
+            ),
+            (
+                vscode_routes.handle_vscode_request,
+                "POST",
+                "/api/vscode/open",
+                {"path": "/tmp", "line": 1},
+            ),
+        )
+        for handler, method, path, body in cases:
+            with self.subTest(handler=handler.__module__):
+                with mock.patch.object(
+                    sys.modules[handler.__module__],
+                    "ensure_allowed_root",
+                    side_effect=error,
+                ):
+                    envelope = handler(method, path, body)
+                self.assertFalse(envelope["ok"])
+                self.assertNotIn(secret_path, json.dumps(envelope, ensure_ascii=False))
+                self.assertNotIn("detail", envelope["error"])
+
+        with mock.patch.object(
+            project_routes, "_config_path", side_effect=error
+        ):
+            envelope = project_routes.handle_project_request(
+                "GET", "/api/project/recent", None
+            )
+        self.assertFalse(envelope["ok"])
+        self.assertNotIn(secret_path, json.dumps(envelope, ensure_ascii=False))
+        self.assertNotIn("detail", envelope["error"])
+
+        manager_error = ProjectApiError(
+            "PROJECT_INVALID", "invalid", {"path": secret_path}
+        )
+        with mock.patch.object(project_routes, "_recent", side_effect=manager_error):
+            sanitized = project_routes.handle_project_request(
+                "GET", "/api/project/recent", None
+            )
+        self.assertNotIn(secret_path, json.dumps(sanitized, ensure_ascii=False))
+
     def test_dispatch_unknown_route_is_not_found(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             agent = RosuiAgent([build_fixture(tmp)], "secret")
@@ -365,6 +459,85 @@ class DispatchRouteTest(unittest.TestCase):
             status, envelope = agent.dispatch("GET", "/api/does-not-exist", headers)
             self.assertEqual((status, envelope["error"]["code"]), (404, "NOT_FOUND"))
             self.assertFalse(envelope["ok"])
+
+
+class LoopbackDispatchTest(unittest.TestCase):
+    """Real HTTP + real RosuiAgent.dispatch for project and VSCode routes."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = build_fixture(self.tmp.name)
+        self.workspaces = os.path.join(self.tmp.name, "workspaces.json")
+        self.project_base = os.path.join(self.tmp.name, "projects")
+        os.mkdir(self.project_base)
+        self.vscode_stub = os.path.join(self.tmp.name, "bin")
+        os.mkdir(self.vscode_stub)
+        editor = os.path.join(self.vscode_stub, "ed")
+        Path(editor).write_text("#!/bin/sh\n", encoding="utf-8")
+        os.chmod(editor, 0o755)
+        self.agent = RosuiAgent(
+            [self.root],
+            "secret",
+            workspaces_path=self.workspaces,
+            project_base=self.project_base,
+            vscode_executable="ed",
+        )
+        self.server = create_server(self.agent, port=0)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._stop_server)
+        self.port = self.server.server_address[1]
+
+    def _stop_server(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=3)
+
+    def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+        payload = json.dumps(body).encode("utf-8")
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        try:
+            connection.request(
+                "POST",
+                path,
+                body=payload,
+                headers={
+                    "X-Rosui-Token": "secret",
+                    "Content-Type": "application/json",
+                    "Content-Length": str(len(payload)),
+                },
+            )
+            response = connection.getresponse()
+            data = json.loads(response.read().decode("utf-8"))
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Type"), "application/json; charset=utf-8")
+            return data
+        finally:
+            connection.close()
+
+    def test_vscode_open_dry_run_through_dispatch(self) -> None:
+        target = os.path.join(self.root, "src", "pkg", "config", "params.yaml")
+        envelope = self._post(
+            "/api/vscode/open", {"path": target, "line": 3, "dryRun": True}
+        )
+        self.assertTrue(envelope["ok"])
+        data = envelope["data"]
+        self.assertTrue(data["dryRun"])
+        self.assertFalse(data["opened"])
+        self.assertEqual(data["command"][1:3], ["-g", f"{os.path.realpath(target)}:3:1"])
+
+    def test_project_create_through_dispatch(self) -> None:
+        envelope = self._post(
+            "/api/project/create",
+            {"name": "demo", "workspaceRoot": self.root},
+        )
+        self.assertTrue(envelope["ok"])
+        data = envelope["data"]
+        self.assertEqual(data["name"], "demo")
+        self.assertTrue(data["path"].startswith(os.path.realpath(self.project_base) + "/"))
+        self.assertTrue(os.path.isfile(os.path.join(data["path"], "project.json")))
+        self.assertTrue(os.path.isfile(self.workspaces))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createAgentClient } from './agentClient';
 import { createHttpAgentTransport } from './httpAgentTransport';
+import { createWorkspaceController, initialWorkspaceState, workspaceReducer } from '../workspace/store';
+import { MOCK_ROOTS } from '../workspace/mockTransport';
 
 type FetchMock = ReturnType<typeof vi.fn>;
 
@@ -21,6 +23,34 @@ function headerMap(init: RequestInit): Record<string, string> {
   return Object.fromEntries(
     Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]),
   );
+}
+
+interface TestHttpServer {
+  listen(port: number, host: string, callback: () => void): void;
+  address(): { port: number } | string | null;
+  close(callback: (error?: Error) => void): void;
+}
+
+interface TestHttpRequest {
+  method?: string;
+  url?: string;
+  headers: Record<string, string | string[] | undefined>;
+}
+
+interface TestHttpResponse {
+  writeHead(status: number, headers: Record<string, string>): void;
+  end(body: string): void;
+}
+
+interface NodeHttpModule {
+  createServer(
+    listener: (request: TestHttpRequest, response: TestHttpResponse) => void,
+  ): TestHttpServer;
+}
+
+async function loadNodeHttp(): Promise<NodeHttpModule> {
+  const moduleName = ['node', 'http'].join(':');
+  return import(/* @vite-ignore */ moduleName) as Promise<NodeHttpModule>;
 }
 
 describe('createHttpAgentTransport', () => {
@@ -244,5 +274,122 @@ describe('createHttpAgentTransport', () => {
     });
     expect(Object.keys(transport)).toEqual(['request']);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts only http(s) loopback origins with no credentials, query, hash, or path', () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, { ok: true, data: {} }));
+    for (const baseUrl of [
+      'http://127.0.0.1:8787/',
+      'http://localhost:8787/',
+      'https://localhost:8787',
+      'http://[::1]:8787/',
+      'HTTP://LOCALHOST:8787',
+    ]) {
+      expect(() =>
+        createHttpAgentTransport({ baseUrl, token: 'runtime-secret', fetchImpl: fetchMock as unknown as typeof fetch }),
+      ).not.toThrow();
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-loopback, malformed, credentialed, queried, and non-http URLs before any request', () => {
+    const fetchMock = vi.fn();
+    for (const baseUrl of [
+      'http://0.0.0.0:8787',
+      'http://192.168.1.10:8787',
+      'http://example.com',
+      'http://user:pass@127.0.0.1:8787',
+      'http://127.0.0.1:8787?token=x',
+      'http://127.0.0.1:8787#frag',
+      'ws://127.0.0.1:8787',
+      'not a url',
+    ]) {
+      expect(() =>
+        createHttpAgentTransport({ baseUrl, token: 'runtime-secret', fetchImpl: fetchMock as unknown as typeof fetch }),
+      ).toThrow(TypeError);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects path-bearing baseUrls without sending requests', () => {
+    const fetchMock = vi.fn();
+    for (const baseUrl of [
+      'http://127.0.0.1:8787/proxy',
+      'http://127.0.0.1:8787/proxy/',
+      'https://localhost:8787/api',
+    ]) {
+      expect(() =>
+        createHttpAgentTransport({ baseUrl, token: 'runtime-secret', fetchImpl: fetchMock as unknown as typeof fetch }),
+      ).toThrow(TypeError);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('uses a real fetch against an ephemeral loopback server and dispatches recent workspaces', async () => {
+    const nodeHttp = await loadNodeHttp();
+    const observed: Array<{ method: string; url: string; token: string | null; accept: string | null }> = [];
+    const server = nodeHttp.createServer((request, response) => {
+      const tokenHeader = request.headers['x-rosui-token'];
+      const acceptHeader = request.headers.accept;
+      observed.push({
+        method: request.method ?? '',
+        url: request.url ?? '',
+        token: typeof tokenHeader === 'string' ? tokenHeader : null,
+        accept: typeof acceptHeader === 'string' ? acceptHeader : null,
+      });
+      const payload = JSON.stringify({
+        ok: true,
+        data: {
+          workspaces: [
+            {
+              workspaceId: 'mock-nav2027_ws',
+              root: '/tmp/nav2027_ws',
+              label: 'nav2027_ws',
+              lastOpenedAt: '2026-12-01T00:00:00Z',
+            },
+          ],
+          configPath: '/tmp/workspaces.json',
+        },
+      });
+      response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      response.end(payload);
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('missing ephemeral server address');
+
+    let state = initialWorkspaceState(MOCK_ROOTS);
+    try {
+      const controller = createWorkspaceController(
+        state,
+        (action) => {
+          state = workspaceReducer(state, action);
+        },
+        createAgentClient(
+          createHttpAgentTransport({
+            baseUrl: `http://127.0.0.1:${address.port}/`,
+            token: 'runtime-secret',
+          }),
+        ),
+        () => state,
+      );
+      await controller.loadRecent();
+      controller.dispose();
+
+      expect(observed).toHaveLength(1);
+      expect(observed[0]).toEqual({
+        method: 'GET',
+        url: '/api/workspace/recent',
+        token: 'runtime-secret',
+        accept: 'application/json',
+      });
+      expect(state.recent.map((workspace) => workspace.workspaceId)).toEqual(['mock-nav2027_ws']);
+    } finally {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
   });
 });

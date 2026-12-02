@@ -138,6 +138,21 @@ class AgentHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         self._handle_json(None)
 
+    def do_OPTIONS(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/api/"):
+            self._send(
+                400,
+                error_envelope(
+                    "BAD_REQUEST",
+                    "OPTIONS is not supported; use GET or POST with JSON",
+                ),
+                close_connection=True,
+            )
+            return
+        self.send_error(404, "Not Found")
+        self.close_connection = True
+
     def do_POST(self) -> None:
         try:
             if self.headers.get("Transfer-Encoding", "").strip().lower():

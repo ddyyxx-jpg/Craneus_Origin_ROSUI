@@ -34,6 +34,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function normalizeLoopbackBaseUrl(rawBaseUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawBaseUrl);
+  } catch {
+    throw new TypeError('createHttpAgentTransport requires an absolute loopback URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new TypeError('createHttpAgentTransport requires an http(s) loopback URL');
+  }
+  if (parsed.username !== '' || parsed.password !== '' || parsed.search !== '' || parsed.hash !== '') {
+    throw new TypeError('createHttpAgentTransport rejects credentials, query, and hash in baseUrl');
+  }
+  if (parsed.pathname !== '/' && parsed.pathname !== '') {
+    throw new TypeError('createHttpAgentTransport rejects baseUrl paths');
+  }
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const loopback = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+  if (!loopback) {
+    throw new TypeError('createHttpAgentTransport rejects non-loopback hosts');
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
 function mapHttpStatus(status: number, code: unknown, message: unknown): ApiEnvelope<never> {
   if (typeof code === 'string' && (ERROR_CODES as readonly string[]).includes(code)) {
     return error(
@@ -60,7 +84,7 @@ function mapHttpStatus(status: number, code: unknown, message: unknown): ApiEnve
  * configuration; this module never reads env vars and never embeds a token.
  */
 export function createHttpAgentTransport(options: HttpAgentTransportOptions): AgentTransport {
-  const baseUrl = options.baseUrl.replace(/\/+$/, '');
+  const baseUrl = normalizeLoopbackBaseUrl(options.baseUrl);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== 'function') {
     throw new TypeError('createHttpAgentTransport requires a fetch implementation');
@@ -104,6 +128,8 @@ export function createHttpAgentTransport(options: HttpAgentTransportOptions): Ag
       } catch (cause) {
         clearTimeout(timeoutId);
         options?.signal?.removeEventListener('abort', abortByCaller);
+        // 契约 ErrorCode 没有 TIMEOUT：这是 transport 本地超时到 BAD_REQUEST 的映射，
+        // 不引入新的契约错误码。
         if (timedOut) return error('BAD_REQUEST', 'agent request timed out', { timeoutMs });
         if (options?.signal?.aborted || isAbortError(cause)) {
           throw cause instanceof Error

@@ -239,9 +239,29 @@ def handle_project_request(
             return envelope_ok(_recent(options))
         raise ProjectApiError("NOT_FOUND", "unknown project route")
     except ProjectApiError as exc:
-        return envelope_error(exc)
-    except (RosuiProjectError, ValueError, OSError) as exc:
-        code = getattr(exc, "code", "BAD_REQUEST")
         return envelope_error(
-            ProjectApiError(code if isinstance(code, str) else "BAD_REQUEST", str(exc))
+            ProjectApiError(exc.code, exc.message, _safe_detail(exc.detail))
         )
+    except RosuiProjectError as exc:
+        return envelope_error(
+            ProjectApiError(
+                exc.code,
+                "project operation failed",
+                _safe_detail(exc.detail),
+            )
+        )
+    except (ValueError, OSError):
+        return envelope_error(
+            ProjectApiError("BAD_REQUEST", "project operation failed")
+        )
+
+
+def _safe_detail(detail: Any) -> Any:
+    """Strip manager-supplied detail to a path-free stable field."""
+    if detail is None:
+        return None
+    if isinstance(detail, bool):
+        return str(detail).lower()
+    if isinstance(detail, (int, float)):
+        return detail
+    return "project operation rejected"

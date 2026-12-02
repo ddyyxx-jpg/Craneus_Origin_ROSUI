@@ -44,10 +44,10 @@ def handle_workspace_request(
         raise AgentError("NOT_FOUND", "unknown workspace route")
     except AgentError as exc:
         return exc.to_envelope()
-    except FileNotFoundError as exc:
-        return error_envelope("NOT_FOUND", "workspace root does not exist", str(exc))
-    except (OSError, ValueError, TypeError) as exc:
-        return error_envelope("SCAN_FAILED", "workspace operation failed", str(exc))
+    except FileNotFoundError:
+        return error_envelope("NOT_FOUND", "workspace root does not exist")
+    except (OSError, ValueError, TypeError):
+        return error_envelope("SCAN_FAILED", "workspace operation failed")
 
 
 def health_data(allowed_roots: list[str], version: str) -> dict[str, Any]:

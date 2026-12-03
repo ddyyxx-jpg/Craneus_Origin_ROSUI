@@ -194,6 +194,10 @@ class ExecutionRouteTest(unittest.TestCase):
             "ROS_LOG_DIR": "/tmp/inherited-ros-log",
             "PATH": "/usr/bin:/bin",
             "HOME": "/home/test",
+            "AMENT_PREFIX_PATH": "/opt/ros/jazzy",
+            "COLCON_PREFIX_PATH": "/tmp/ws/install",
+            "ROS_PACKAGE_PATH": "/tmp/ws/src",
+            "GAZEBO_MODEL_PATH": "/tmp/ws/models",
         }
         with (
             mock.patch.object(shutil, "which", return_value=None),
@@ -232,6 +236,13 @@ class ExecutionRouteTest(unittest.TestCase):
             self.assertNotIn(secret, child_env)
         self.assertEqual(child_env["PATH"], injected["PATH"])
         self.assertEqual(child_env["HOME"], injected["HOME"])
+        for inherited in (
+            "AMENT_PREFIX_PATH",
+            "COLCON_PREFIX_PATH",
+            "ROS_PACKAGE_PATH",
+            "GAZEBO_MODEL_PATH",
+        ):
+            self.assertEqual(child_env[inherited], injected[inherited])
         self.assertEqual(child_env["ROSUI_WORKSPACE_ROOT"], self.root)
         self.assertEqual(child_env["PYTHONUNBUFFERED"], "1")
 
@@ -240,6 +251,51 @@ class ExecutionRouteTest(unittest.TestCase):
         self.assertEqual(len(processes["data"]["processes"]), 1)
         self.assertTrue(processes["data"]["processes"][0]["running"])
         self.assertEqual(processes["data"]["processes"][0]["pid"], 4242)
+
+    def test_child_env_prefixes_allow_plan_env_override(self) -> None:
+        inherited = {
+            "AMENT_PREFIX_PATH": "/parent/ament",
+            "COLCON_PREFIX_PATH": "/parent/colcon",
+            "ROS_PACKAGE_PATH": "/parent/ros-packages",
+            "GAZEBO_MODEL_PATH": "/parent/gazebo-models",
+            "ROS_DOMAIN_ID": "11",
+            "LD_PRELOAD": "/parent/evil.so",
+            "PYTHONPATH": "/parent/evil",
+            "PYTHONHOME": "/parent/evil-home",
+        }
+        with mock.patch.dict(os.environ, inherited, clear=True):
+            child_env = process_module._child_environment(
+                {"AMENT_PREFIX_PATH": "/plan/ament", "ROSUI_WORKSPACE_ROOT": self.root}
+            )
+        self.assertEqual(child_env["AMENT_PREFIX_PATH"], "/plan/ament")
+        self.assertEqual(child_env["COLCON_PREFIX_PATH"], "/parent/colcon")
+        self.assertEqual(child_env["ROS_PACKAGE_PATH"], "/parent/ros-packages")
+        self.assertEqual(child_env["GAZEBO_MODEL_PATH"], "/parent/gazebo-models")
+        self.assertEqual(child_env["ROS_DOMAIN_ID"], "11")
+        self.assertEqual(child_env["ROSUI_WORKSPACE_ROOT"], self.root)
+        for denied in ("LD_PRELOAD", "PYTHONPATH", "PYTHONHOME"):
+            self.assertNotIn(denied, child_env)
+
+    @unittest.skipUnless(os.environ.get("ROSUI_ROS_SMOKE") == "1", "ROS smoke test is opt-in")
+    def test_ros2_pkg_list_smoke(self) -> None:
+        ros2 = shutil.which("ros2")
+        if ros2 is None:
+            self.skipTest("ros2 not found on PATH")
+        registry = ProcessRegistry()
+        with tempfile.TemporaryDirectory() as tmp:
+            started = registry.start(
+                "ros2-smoke",
+                [ros2, "pkg", "list"],
+                tmp,
+                {},
+            )
+            process = registry._processes[started["processId"]]
+            stdout, _ = process.popen.communicate(timeout=30)
+            record = next(
+                item for item in registry.list() if item["processId"] == started["processId"]
+            )
+            self.assertEqual(record["exitCode"], 0)
+            self.assertTrue(stdout)
 
     def test_stop_and_starttime_guard(self) -> None:
         fake = FakePopen(pid=4242)

@@ -1,6 +1,6 @@
 # M6 Phase2-M2 实施计划（定稿 / 已拍板）
 
-> 状态：**S1–S6 全量已完成并通过 `m2-gate6`（2026-12-03 12:59 CST，12 项串行 exit 0）**。M2 PR #9 已创建并推送 review 修复（初始 head `d9bbe7b`；后续收尾提交的最终 head 以 PR `headRefOid` 为准），交用户审，不 merge；验收与证据见 [`docs/reviews/M6-phase2-m2-acceptance.md`](reviews/M6-phase2-m2-acceptance.md)。本文只记录范围、接口、门禁与完成口径，不含实现代码。
+> 状态：**S1–S6 全量已完成并通过 `m2-gate8`（2026-12-03 14:01 CST，12 项串行 exit 0，HEAD 全程钉住 `4b13df3`）**。M2 PR #9 已创建并推送 review 修复（初始 head `d9bbe7b`；最终 head 以 PR `headRefOid` 为准），交用户审，不 merge；验收与证据见 [`docs/reviews/M6-phase2-m2-acceptance.md`](reviews/M6-phase2-m2-acceptance.md)。本文只记录范围、接口、门禁与完成口径，不含实现代码。
 >
 > 依据：`docs/M6-落地方案.md`（M2/Phase 定义）、`docs/M6-D2-D8-通用工作区与参数节点方案.md`（§2A.5 模式边界、§3.4 YAML 写回边界）、`docs/M6-phase2-contract.md`（冻结的 `M1 / protocol 1`：envelope/ErrorCode/`WRITE_DISABLED`/备份命名 §4.7/原子写）、`docs/reviews/M6-phase2-m1-acceptance.md`（M1 已交付能力与门禁口径），以及代码现状 `apps/web/src/services/agentClient.ts`、`apps/web/src/ros/RosClient.ts`、`apps/web/src/workspace/**`、`services/rosui-agent/{server.py,api/*_routes.py,param_index/yaml_index.py,sidecar/atomic.py,scanner/workspace.py,security.py}`、`e2e/demo-stack.ts`、`playwright.config.ts`。
 >
@@ -8,7 +8,7 @@
 
 ## 0. 结论先行与最终范围
 
-- **全量 S1–S6，一个 PR（已完成，待发布）**：本次 M2 已完整交付 S1 写回核心、S2 API + protocol 2 附录、S3 前端预览确认/设置面板/VSCode 跳转、S4 轮询 watcher、S5 真执行链（默认 dry-run）、S6 只读 ROSWORK smoke 脚本 + 报告，并通过 `m2-gate6`。合成**单个 M2 PR #9** 已创建并推送 review 修复（初始 head `d9bbe7b`；后续收尾提交的最终 head 以 PR `headRefOid` 为准），交用户审，**不 merge**；PR #8 已用普通 merge 合并（state=`MERGED`，mergedAt=`2026-12-03T01:25:09Z`，mergeCommit=`edc1c32eb21e9876623f4173b839ea7c5c36f45b`；远端 main=head=`edc1c32`），M2 分支从合并后的 `main@edc1c32` 切出（`feat/m6-phase2-m2-full`）。
+- **全量 S1–S6，一个 PR（已完成，待发布）**：本次 M2 已完整交付 S1 写回核心、S2 API + protocol 2 附录、S3 前端预览确认/设置面板/VSCode 跳转、S4 轮询 watcher、S5 真执行链（默认 dry-run）、S6 只读 ROSWORK smoke 脚本 + 报告，并通过 `m2-gate8`。合成**单个 M2 PR #9** 已创建并推送 review 修复（初始 head `d9bbe7b`；最终 head 以 PR `headRefOid` 为准），交用户审，**不 merge**；PR #8 已用普通 merge 合并（state=`MERGED`，mergedAt=`2026-12-03T01:25:09Z`，mergeCommit=`edc1c32eb21e9876623f4173b839ea7c5c36f45b`；远端 main=head=`edc1c32`），M2 分支从合并后的 `main@edc1c32` 切出（`feat/m6-phase2-m2-full`）。
 - **生产 ROS 工作区写回一直开放（产品能力上，非 S-later opt-in）**：`allowWrite` 默认仍由应用设置控制，但不再限制“只能 tempfile”；写回目标按 `ParamSourceRef` + realpath 白名单 + 备份/原子写执行。**测试仍不得写用户原仓库 `/home/ddyyxx/ROSWORK` 源文件**：所有真实写回测试用 `tempfile.TemporaryDirectory()` 或临时副本，ROSWORK smoke 只读。
 - **大量代码编辑只用 VSCode**：产品上 ROSUI **不内置通用代码编辑器**，S3 只做单键 YAML 的 diff 预览/逐项确认 + “在 VSCode 打开”入口（复用现有 `dryRun`/open 路由语义，git 插件由用户 VSCode 自行处理）；协作上本轮大批量实现尽量切成小补丁、写域互不重叠，便于用户在 VSCode 里审。
 - **开 protocol 2**：写正式 **M2 / protocol 2 附录**（新建 `docs/M6-phase2-protocol2.md` 作为计划中的交付物），声明新路由/事件/设置的版本归属；旧 `M1 / protocol 1` 完全不变（health 仍报 `protocol:1/mode:'m1'`，旧 envelope/ErrorCode/DTO 冻结）。建议每个新响应的 `data` 里带 `protocol: 2`。
@@ -52,9 +52,10 @@
 - **目标**：把 S1 暴露为受双写守卫控制的 HTTP 路由；preview 可默认只读，write 中 `allowWrite` 可省略（缺省 `false`，更安全），仅显式 `allowWrite=true` 且 `dryRun=false` 才落盘；生产 root 写回由应用设置 `allowProductionWrite` 打开（默认关）+ 当前对话授权后生效，不再“生产 root 一律 WRITE_DISABLED”。
 - **改动/新增文件**：新增 `services/rosui-agent/api/param_write_routes.py`、`services/rosui-agent/tests/agent/test_param_write_routes.py`、`docs/M6-phase2-protocol2.md`；小改 `services/rosui-agent/server.py`（注册 `PARAM_WRITE_ROUTES` 到 dispatch）、`services/rosui-agent/security.py`（复用 `AgentError`/envelope/HTTP_STATUS，不改 ErrorCode 集合）；只读复用 `param_write/yaml_rewrite.py`、`sidecar/atomic.py`。
 - **接口形状（M2 新路由，protocol 2；沿用 envelope）**：
-  - `POST /api/param/write/preview`：请求 `{ sourceId, keyPath, expectedValue, newValue, dryRun?: true }`；响应 `data = RewritePreview & { protocol: 2 }`（同 S1，含 unifiedDiff），不落盘。错误：`BAD_REQUEST | NOT_FOUND | PATH_ESCAPE | WRITE_DISABLED`。
-  - `POST /api/param/write`：请求 `{ sourceId, keyPath, expectedValue, newValue, dryRun: boolean, allowWrite?: boolean }`（`allowWrite` 可省略，缺省 `false`，不传即不写）；`sourceId` 必须由当前已索引 `ParamSourceRef` 解析到白名单 root 内的普通文件；响应 `data = RewriteResult & { protocol: 2 }`，`dryRun=true` 时 `wouldWrite=true` 且 `backupPath=null`、不落盘。错误：`BAD_REQUEST | NOT_FOUND | ROOT_NOT_ALLOWED | PATH_ESCAPE | WRITE_DISABLED`（`allowWrite!==true` 或未满足当前对话授权均走 `WRITE_DISABLED`，复用而非新增码）。
+  - `POST /api/param/write/preview`：请求 `{ sourceId, filePath, keyPath, expectedValue, newValue, dryRun?: true }`；响应 `data = RewritePreview & { protocol: 2 }`（同 S1，含 unifiedDiff），不落盘。错误：`BAD_REQUEST | NOT_FOUND | PATH_ESCAPE | WRITE_DISABLED`。
+  - `POST /api/param/write`：请求 `{ sourceId, filePath, keyPath, expectedValue, newValue, dryRun: boolean, allowWrite?: boolean }`（`allowWrite` 可省略，缺省 `false`，不传即不写）；`sourceId` 必须由当前已索引 `ParamSourceRef` 解析到白名单 root 内的普通文件；响应 `data = RewriteResult & { protocol: 2 }`，`dryRun=true` 时 `wouldWrite=true` 且 `backupPath=null`、不落盘。错误：`BAD_REQUEST | NOT_FOUND | ROOT_NOT_ALLOWED | PATH_ESCAPE | WRITE_DISABLED`（`allowWrite!==true` 或未满足当前对话授权均走 `WRITE_DISABLED`，复用而非新增码）。
   - **双写守卫**：`dryRun` 默认 `true`（缺省即不写）；`allowWrite` 可省略，缺省 `false`（更安全，不写），仅显式 `true` 且 `dryRun=false` 才落盘；生产 root 还需 `allowProductionWrite=true` 设置打开（默认关）。token/`X-Rosui-Token`、loopback、白名单 realpath 校验不变；不接任意 shell、不走 sudo。
+  - **写回边界**：atomic 写仅通过同目录临时文件 + `os.replace` 保留目标文件原有 mode，**不执行 `fchown`、不改写 owner/group**；因此 M2 只承诺同 owner 文件写回，跨 owner 写入（含需要提升权限改 owner 的场景）不在 M2 承诺范围，避免越权。
 - **protocol 2 附录**：新建 `docs/M6-phase2-protocol2.md`，声明 M2 新路由/事件/设置的版本归属；每个新响应的 `data` 带 `protocol: 2`；**不新增 ErrorCode**，复用 `WRITE_DISABLED`/`BAD_REQUEST` 等既有码（若实现中判断必须新增码，明确列出并标为待 lead 终审）。旧 `M1 / protocol 1` 完全不变：health 仍报 `protocol:1/mode:'m1'`，旧 envelope/ErrorCode/DTO 冻结。
 - **测试（Python unittest + dispatch 级）**：经 `RosuiAgent.dispatch()` 的真实路由断言 token 缺失→`UNAUTHORIZED`、未知字段→`BAD_REQUEST`、设置未打开时生产 root 即使 `allowWrite=true` 也 `WRITE_DISABLED`、`dryRun=true` 不生成备份、`allowWrite` 缺省被拒、alias/expectedValue 不匹配不落盘、原文件 bytes 不变；响应 `data.protocol===2`、M1 health 仍 `protocol:1`。
 - **门禁**：agent/project/root 三套 unittest、`python3 -m py_compile` 全部新增/改动 py、`timeout 5 python3 services/rosui-agent/server.py --help` exit 0 且描述仍为 read-only 起步、`git diff --check`；不跑 e2e。
@@ -65,8 +66,8 @@
 - **目标**：在参数节点/Inspector 上提供“编辑 → diff 预览 → 逐项确认 → 失败提示”的闭环；用户未确认前只调 preview，不触发 write。**不内置通用代码编辑器**，只做单键 YAML 的 diff 预览/逐项确认 + “在 VSCode 打开”入口（复用现有 `dryRun`/open 路由语义，git 插件由用户 VSCode 自行处理）；提供应用设置面板配置危险操作开关。
 - **改动/新增文件**：新增 `apps/web/src/paramWrite/{model.ts,diff.ts,confirmDialog.tsx,index.ts}`、`apps/web/src/settings/{SettingsPanel.tsx,settings.ts,index.ts}` 与对应 `*.test.ts`；小改 `apps/web/src/services/agentClient.ts`（`AgentClient` 增加 `previewParamWrite` / `writeParam` 两个方法与请求/响应 DTO，不改既有 DTO/ErrorCode）、`apps/web/src/paramNodes/{nodes.tsx,renderers.tsx}` 中挂写入口与“在 VSCode 打开”入口、`apps/web/src/workspace/store.ts`（仅转发写回结果/错误，不改快照结构）、新增 `e2e/m6-param-write.spec.ts` 与 `e2e/fixtures/param-write/**`（mock preview/write envelope）。不改 `packages/ir/**`、`playwright.config.ts`、`apps/web/src/ros/RosClient.ts`（runtime `set_param` 仍走既有 binding，与本步源文件写回分离）。
 - **接口形状（TS DTO，伪签名；请求/响应 DTO 不改既有 M1 类型）**：
-  - `previewParamWrite(req: { sourceId; keyPath; expectedValue; newValue; dryRun?: true }): Promise<ApiEnvelope<RewritePreview & { protocol: 2 }>>`
-  - `writeParam(req: { sourceId; keyPath; expectedValue; newValue; dryRun: boolean; allowWrite?: boolean }): Promise<ApiEnvelope<RewriteResult & { protocol: 2 }>>`（`allowWrite` 可省略，缺省 `false`）
+  - `previewParamWrite(req: { sourceId; filePath; keyPath; expectedValue; newValue; dryRun?: true }): Promise<ApiEnvelope<RewritePreview & { protocol: 2 }>>`
+  - `writeParam(req: { sourceId; filePath; keyPath; expectedValue; newValue; dryRun: boolean; allowWrite?: boolean }): Promise<ApiEnvelope<RewriteResult & { protocol: 2 }>>`（`allowWrite` 可省略，缺省 `false`）
   - UI 先 preview 展示 before/after + unifiedDiff；逐项勾选确认后才以 `dryRun:false, allowWrite:true` 调用 write；错误按 `error.code` 显示（`WRITE_DISABLED` 明确提示“当前 root 未开放写回或设置未打开”）。设置面板维护应用设置 UI sidecar（localStorage `rosui.m2.settings.v1`，不落盘到服务端文件，不进 GraphIR、不改 protocol 1 DTO）的 `allowProductionWrite`、`vscodeDryRun`、`watcherEnabled`/`watcherIntervalMs`、`executionDryRun`。
 - **协议版本**：M2 新 DTO 归属 protocol 2（见附录）；前端只调用 S2 的 protocol 2 路由，M1 路由零改动。
 - **测试（vitest + e2e）**：vitest 覆盖 diff 渲染、confirm 状态机、错误 envelope 映射、设置面板默认值与开关、旧 testid 不丢；e2e 用 mock agent 断言只 preview 不落盘、确认按钮才发 write、`WRITE_DISABLED` 提示可见、“在 VSCode 打开”复用 `dryRun` 语义。新增 testid 命名规范：统一 `param-write-` 前缀，如 `param-write-preview`、`param-write-diff-row`、`param-write-confirm-item`、`param-write-confirm-all`、`param-write-error`、`param-write-applied`；禁止复用/覆盖 `current-ir`、`node`、`number-control`、`param-browser` 等旧选择器。
@@ -109,21 +110,21 @@
 | T5（S5 执行链） | `services/rosui-agent/{build.py,process.py,visualizer.py,api/process_routes.py,tests/agent/test_process*.py}`、前端 Toolbar/Run、`e2e/m6-run.spec.ts` | T3（确认 UI） | dry-run 默认、真执行需当前对话授权、PGID+starttime 回收测试 | 与 T4 并行，写域不重叠 |
 | T6（S6 只读 smoke） | `scripts/roswork-smoke.*`、`docs/reviews/M6-phase2-m2-roswork-smoke.md` | T5 | 只读核对；命令/退出码/残留检查归档；零写入 ROSWORK | 可并行，写域独立 |
 
-- 分支：M2 从 **`main@edc1c32`（`edc1c32eb21e9876623f4173b839ea7c5c36f45b`）** 切出 `feat/m6-phase2-m2-full`。全部任务已完成，合成**单个 M2 PR #9** 已创建并推送 review 修复（初始 head `d9bbe7b`；后续收尾提交的最终 head 以 PR `headRefOid` 为准），交用户审，不 merge。
+- 分支：M2 从 **`main@edc1c32`（`edc1c32eb21e9876623f4173b839ea7c5c36f45b`）** 切出 `feat/m6-phase2-m2-full`。全部任务已完成，合成**单个 M2 PR #9** 已创建并推送 review 修复（初始 head `d9bbe7b`；最终 head 以 PR `headRefOid` 为准），交用户审，不 merge。
 - 写域冲突规避：`server.py`/`security.py` 仅 T2 触碰；`agentClient.ts`/`store.ts` 仅 T3 触碰；`useParamWatcher.ts` 及其测试仅 T4；`packages/ir/**`、`playwright.config.ts`、`package.json`、`AGENTS.md` 无人可写，需变更先报 lead。
 - 协作方式：本轮大批量实现尽量切成小补丁、写域互不重叠，便于用户在 VSCode 里审（编辑器边界见 §1.2）。
 
-## 4. 门禁结果（`m2-gate6`，S1–S6 全量完成 + review 修复收尾，12 项串行 exit 0，2026-12-03 12:59 CST）
+## 4. 门禁结果（`m2-gate8`，S1–S6 全量完成 + review 修复收尾，12 项串行 exit 0，2026-12-03 14:01 CST，HEAD 全程钉住 `4b13df3`）
 
-> 历史基线：`m2-gate4`（2026-12-03 12:25 CST，12 项串行 exit 0）数字（build 1.09s、vitest 27 files / 150 tests、Python agent 65 / project 23 / root 88、py_compile 6 个本次改动 py、e2e 2.2m、perf full 667.9ms / placeholder 270.7ms）与 `m2-gate3`（2026-12-03 10:21 CST，12 项串行 exit 0）数字（build 1.13s、vitest 27 files / 147 tests、Python agent 59 / project 23 / root 82、e2e 2.1m、perf full 671.9ms / placeholder 280.3ms）均仅作历史留存，不作当前权威。
+> 历史基线：`m2-gate6`（2026-12-03 12:59 CST，12 项串行 exit 0）数字（build 1.11s、vitest 27 files / 154 tests、Python agent 65 / project 23 / root 88、py_compile 13 个 py、e2e 2.1m、perf full 687.6ms / placeholder 277.1ms）、`m2-gate4`（2026-12-03 12:25 CST，12 项串行 exit 0）数字（build 1.09s、vitest 27 files / 150 tests、Python agent 65 / project 23 / root 88、py_compile 6 个本次改动 py、e2e 2.2m、perf full 667.9ms / placeholder 270.7ms）与 `m2-gate3`（2026-12-03 10:21 CST，12 项串行 exit 0）数字（build 1.13s、vitest 27 files / 147 tests、Python agent 59 / project 23 / root 82、e2e 2.1m、perf full 671.9ms / placeholder 280.3ms）均仅作历史留存，不作当前权威。
 
 1. `corepack pnpm build` exit 0（Vite 229 modules，1.11s）。
 2. `corepack pnpm check`（tsc 双包 + IR vitest）exit 0（IR 5/5）。
-3. 全量 vitest：`corepack pnpm -w exec vitest --run apps/web/src packages/ir` exit 0，**27 files / 154 tests passed**。
-4. Python unittest：agent **65 passed** / project **23 passed** / root discover **88 passed**，exit 0（root 为 `tests` 目录总数，包含 agent 与 project 子树，三者不相加）。
-5. `python3 -m py_compile` 本次相对 main 的新增/改动 **13 个 py 全部通过**（pyc 输出 /tmp）；`timeout 5 python3 services/rosui-agent/server.py --help` exit 0，描述仍为只读 agent 起步，不绑定端口。
-6. 默认全量 e2e：`node node_modules/@playwright/test/cli.js test --workers=1` exit 0，**73 tests → 71 passed + 2 skipped + 0 failed（2.1m）**；新增用例只追加、既有断言不降低，`workers: 1` 与 5180/9090 不变。M2 三个 spec：`m6-param-open` 2/2、`m6-param-write` 3/3、`m6-run` 3/3。
-7. 隔离 perf e2e：`ROSUI_PERF=1 node node_modules/@playwright/test/cli.js test e2e/perf.spec.ts --workers=1` exit 0，**2 passed**；full firstFrame **687.6ms** / placeholder **277.1ms**，dragAvg **0.0125/0.0125**，200 节点 / 149 连线；`placeholder < 0.85 × full` 与拖动成本 `≤ full × 1.2` 不回归。
+3. 全量 vitest：`corepack pnpm -w exec vitest --run apps/web/src packages/ir` exit 0，**27 files / 156 tests passed**。
+4. Python unittest：agent **67 passed（OK skipped=1，ROS smoke opt-in）** / project **23 passed** / root discover **90 passed（OK skipped=1）**，exit 0（root 为 `tests` 目录总数，包含 agent 与 project 子树，三者不相加）。
+5. `python3 -m py_compile` 本次改动 **4 个 py 通过**（pyc 输出 /tmp）；`timeout 5 python3 services/rosui-agent/server.py --help` exit 0，描述仍为只读 agent 起步，不绑定端口。
+6. 默认全量 e2e：`node node_modules/@playwright/test/cli.js test --workers=1` exit 0，**73 tests → 71 passed + 2 skipped + 0 failed（132s / 2.2m）**；新增用例只追加、既有断言不降低，`workers: 1` 与 5180/9090 不变。M2 三个 spec：`m6-param-open` 2/2、`m6-param-write` 3/3、`m6-run` 3/3。
+7. 隔离 perf e2e：`ROSUI_PERF=1 node node_modules/@playwright/test/cli.js test e2e/perf.spec.ts --workers=1` exit 0，**2 passed**；full firstFrame **685ms** / placeholder **278.4ms**，dragAvg **0.015/0.0125**，200 节点 / 149 连线；`placeholder < 0.85 × full` 与拖动成本 `≤ full × 1.2` 不回归。
 8. `git diff --check` exit 0。
 9. 端口/进程终态：5180/9090/8787 无监听，无真实 rosbridge/rosui_demo/vite/rosui-agent 残留；真执行与 ROSWORK smoke 不进默认门禁，单独报告授权/命令/退出码/残留。ROSWORK 只读 smoke `timeout 300 python3 scripts/roswork-smoke.py --root /home/ddyyxx/ROSWORK` exit 0：packages 68、launchFiles 26、parameterFiles 269、paramSources 9159、diagnostics 0、indexedFiles 363、scanSeconds 0.495，前后 19 个样本 mtime/size 不变、未写任何源文件。完整门禁表见 [`docs/reviews/M6-phase2-m2-acceptance.md`](reviews/M6-phase2-m2-acceptance.md)。
 
@@ -138,4 +139,4 @@
 | 5 | ROSWORK smoke 时点与归档？ | **随便测，别动我原仓库**：S6 只读 smoke，允许自由跑只读扫描/核对（不需每次单独授权）；禁止写 ROSWORK 任何源文件/build/install/log 产物；日志/报告放临时目录或 `docs/reviews/`；远端只走 PR，不直推 main、不 force-push | S6 时点与证据口径，默认门禁不受影响 |
 | 6 | M2 分支/PR 策略？ | PR #8 已合并；M2 从合并后 `main` 切 `feat/m6-phase2-m2-full`；**全量 S1–S6 合成单个 M2 PR** 交用户审，lead 不自行 merge；未经当前对话授权不 push | 单一 PR、review 范围、写域落地 |
 
-> 本文为定稿实施口径；6 个开放问题已全部拍板，S1–S6 已完成并通过 `m2-gate6`。M2 PR #9 已创建并推送 review 修复（初始 head `d9bbe7b`；后续收尾提交的最终 head 以 PR `headRefOid` 为准），交用户审，不 merge。不得把真执行或 ROSWORK 写入混入默认门禁。
+> 本文为定稿实施口径；6 个开放问题已全部拍板，S1–S6 已完成并通过 `m2-gate8`。M2 PR #9 已创建并推送 review 修复（初始 head `d9bbe7b`；最终 head 以 PR `headRefOid` 为准），交用户审，不 merge。不得把真执行或 ROSWORK 写入混入默认门禁。

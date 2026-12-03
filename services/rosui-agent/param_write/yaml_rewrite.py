@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shutil
+import stat
 from dataclasses import dataclass
 from typing import Any
 
@@ -155,6 +156,7 @@ def rewrite_yaml_key(
     payload = preview.after.encode("utf-8")
     with open(canonical, "rb") as handle:
         original = handle.read()
+    original_mode = stat.S_IMODE(os.stat(canonical).st_mode)
     os.makedirs(backupDir, exist_ok=True)
     backup_path = backup_path_for(canonical, backupDir)
     actual_backup = backup_path
@@ -170,6 +172,7 @@ def rewrite_yaml_key(
             if handle.read() != original:
                 with open(canonical, "wb") as restore:
                     restore.write(original)
+                os.chmod(canonical, original_mode)
         if not os.path.islink(actual_backup) and os.path.isfile(actual_backup):
             shutil.copyfile(actual_backup, canonical)
         raise
@@ -208,10 +211,11 @@ def _locate(ref: ParamSourceRef, text: str | None) -> _LocatedKey:
     if len(text.encode("utf-8")) > _MAX_YAML_BYTES or text.count("\n") > _MAX_YAML_LINES:
         raise AgentError("BAD_REQUEST", "YAML file is too large to rewrite")
 
+    normalized = text.replace("\r\n", "")
     has_crlf = "\r\n" in text
-    has_bare_lf = "\n" in text.replace("\r\n", "")
-    if has_crlf and has_bare_lf:
-        raise AgentError("BAD_REQUEST", "mixed line endings are not writable")
+    has_bare_lf = "\n" in normalized
+    if "\r" in normalized or (has_crlf and has_bare_lf):
+        raise AgentError("BAD_REQUEST", "mixed or legacy Mac line endings are not writable")
     newline = "\r\n" if has_crlf else "\n"
 
     lines = text.splitlines()

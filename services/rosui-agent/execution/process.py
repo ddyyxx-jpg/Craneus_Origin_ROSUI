@@ -20,8 +20,9 @@ from ..security import AgentError, canonical_path
 
 PopenFactory = Callable[..., subprocess.Popen[bytes]]
 
-# Explicit inheritance allowlist.  Anything not listed here (notably
-# LD_PRELOAD, PYTHONPATH and PYTHONHOME) never reaches a child process.
+# Explicit inheritance allowlist plus ROS workspace prefixes.  Anything not
+# matched here (notably LD_PRELOAD, PYTHONPATH and PYTHONHOME) never reaches a
+# child process unless supplied explicitly by the execution plan's env.
 CHILD_ENV_ALLOWLIST = (
     "PATH",
     "HOME",
@@ -34,7 +35,21 @@ CHILD_ENV_ALLOWLIST = (
     "ROS_LOCALHOST_ONLY",
     "RMW_IMPLEMENTATION",
 )
+CHILD_ENV_PREFIXES = ("ROS_", "AMENT_", "COLCON_", "RMW_", "GAZEBO_")
+CHILD_ENV_DENYLIST = ("LD_PRELOAD", "PYTHONPATH", "PYTHONHOME")
 DEFAULT_MAX_RUNNING = 8
+
+
+def _child_environment(plan_env: dict[str, str]) -> dict[str, str]:
+    """Inherit explicitly allowed variables, then apply plan overrides."""
+    inherited: dict[str, str] = {}
+    for name, value in os.environ.items():
+        if name in CHILD_ENV_DENYLIST:
+            continue
+        if name in CHILD_ENV_ALLOWLIST or name.startswith(CHILD_ENV_PREFIXES):
+            inherited[name] = value
+    inherited.update(plan_env)
+    return inherited
 
 
 def read_starttime(pid: int) -> Optional[int]:
@@ -135,8 +150,7 @@ class ProcessRegistry:
                 f"running process limit reached ({self._max_running})",
             )
 
-        child_env = {name: os.environ[name] for name in CHILD_ENV_ALLOWLIST if name in os.environ}
-        child_env.update(env)
+        child_env = _child_environment(env)
         popen = self._popen_factory(
             argv_list,
             cwd=canonical_cwd,

@@ -162,15 +162,17 @@ class YamlRewriteTest(unittest.TestCase):
             self.assertEqual(len(list(yaml.safe_load_all(written.decode("utf-8")))), 1)
 
         mixed_text = crlf_text.replace("    enabled: true\r\n", "    enabled: true\n")
-        with tempfile.TemporaryDirectory() as tmp, self.subTest("mixed"):
-            fixture = RewriteFixture(tmp, mixed_text)
-            ref = fixture.ref("controller_server.ros__parameters.follow_path")
-            with self.assertRaises(AgentError) as ctx:
-                preview_yaml_key_rewrite(ref, 0.65, 0.75)
-            self.assertEqual(ctx.exception.code, "BAD_REQUEST")
-            self.assertEqual(
-                Path(fixture.path).read_bytes(), mixed_text.encode("utf-8")
-            )
+        legacy_mac_text = BASIC_YAML.replace("\n", "\r")
+        for name, text in (("mixed", mixed_text), ("bare_cr", legacy_mac_text)):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(name=name):
+                fixture = RewriteFixture(tmp, text)
+                ref = fixture.ref("controller_server.ros__parameters.follow_path")
+                with self.assertRaises(AgentError) as ctx:
+                    preview_yaml_key_rewrite(ref, 0.65, 0.75)
+                self.assertEqual(ctx.exception.code, "BAD_REQUEST")
+                self.assertEqual(
+                    Path(fixture.path).read_bytes(), text.encode("utf-8")
+                )
 
     def test_atomic_write_preserves_existing_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -347,6 +349,7 @@ class YamlRewriteTest(unittest.TestCase):
             fixture = RewriteFixture(tmp)
             ref = fixture.ref("controller_server.ros__parameters.follow_path")
             original = Path(fixture.path).read_bytes()
+            os.chmod(fixture.path, 0o640)
             with mock.patch(
                 "rosui_agent.param_write.yaml_rewrite.atomic_write_bytes",
                 side_effect=OSError("simulated failure"),
@@ -360,6 +363,7 @@ class YamlRewriteTest(unittest.TestCase):
                         backupDir=fixture.backup_dir,
                     )
             self.assertEqual(Path(fixture.path).read_bytes(), original)
+            self.assertEqual(stat.S_IMODE(os.stat(fixture.path).st_mode), 0o640)
 
     def test_key_path_and_position_consistency(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

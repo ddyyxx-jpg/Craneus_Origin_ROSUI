@@ -194,6 +194,44 @@ describe('mockTransport M2 routes', () => {
     if (!nestedArray.ok) expect(nestedArray.error.code).toBe('BAD_REQUEST');
   });
 
+  it('rejects empty newValue arrays in preview and write', async () => {
+    const transport = createMockAgentTransport();
+    const agent = createAgentClient(transport);
+    const m2 = createM2Client(transport);
+    const opened = await agent.openWorkspace({ root: '/home/ddyyxx/ROSWORK/craneus_pcd2pgm_advanced' });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const source = opened.data.snapshot.paramSources.find((item) => item.valueType === 'string_array');
+    if (!source) throw new Error('missing array mock source');
+    const request = {
+      sourceId: source.sourceId,
+      filePath: source.filePath,
+      keyPath: source.keyPath,
+      expectedValue: ['1.25', 'gain'],
+      newValue: [],
+    };
+
+    const preview = await m2.previewParamWrite(request);
+    expect(preview.ok).toBe(false);
+    if (!preview.ok) expect(preview.error.code).toBe('BAD_REQUEST');
+
+    const write = await m2.writeParam({ ...request, dryRun: false, allowWrite: true });
+    expect(write.ok).toBe(false);
+    if (!write.ok) expect(write.error.code).toBe('BAD_REQUEST');
+  });
+
+  it('rejects execution plan/start outside the mock allowed roots', async () => {
+    const m2 = createM2Client(createMockAgentTransport());
+    const unknownRoot = '/home/ddyyxx/ROSWORK/outside_ws';
+
+    const plan = await m2.planExecution({ workspaceRoot: unknownRoot, templateId: 'build' });
+    expect(plan.ok).toBe(false);
+    if (!plan.ok) expect(plan.error.code).toBe('ROOT_NOT_ALLOWED');
+
+    const start = await m2.startExecution({ workspaceRoot: unknownRoot, templateId: 'build', dryRun: false, allowExecute: true });
+    expect(start.ok).toBe(false);
+    if (!start.ok) expect(start.error.code).toBe('ROOT_NOT_ALLOWED');
+  });
+
   it('applies a one-shot forced error from window.__rosuiM2NextError', async () => {
     const m2 = createM2Client(createMockAgentTransport());
     const bridge = globalThis as unknown as {

@@ -162,9 +162,9 @@ function isScalar(value: unknown): value is null | boolean | number | string {
   return value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string';
 }
 
-// 真实 param-write 后端只接受标量或扁平数组；嵌套 map/array 均返回 BAD_REQUEST。
+// 真实 param-write 后端只接受标量或非空扁平数组；空数组、嵌套 map/array 均返回 BAD_REQUEST。
 function isWritableParamValue(value: unknown): value is PreviewParamWriteData['after'] {
-  return isScalar(value) || (Array.isArray(value) && value.every(isScalar));
+  return isScalar(value) || (Array.isArray(value) && value.length > 0 && value.every(isScalar));
 }
 
 function jsonType(value: unknown): string {
@@ -234,38 +234,50 @@ function previewData(body: Record<string, unknown>): PreviewParamWriteData | nul
   };
 }
 
-function executionPlan(body: Record<string, unknown>): PlanExecutionData | null {
-  if (typeof body.workspaceRoot !== 'string' || typeof body.templateId !== 'string') return null;
+type ExecutionPlanResult =
+  | { data: PlanExecutionData }
+  | { error: 'ROOT_NOT_ALLOWED' | 'BAD_REQUEST' };
+
+function executionPlan(body: Record<string, unknown>): ExecutionPlanResult {
+  if (typeof body.workspaceRoot !== 'string' || typeof body.templateId !== 'string') {
+    return { error: 'BAD_REQUEST' };
+  }
+  // 真实后端 execution/plan 对 workspaceRoot 做 allowedRoots 校验，越界返回 ROOT_NOT_ALLOWED。
+  if (!MOCK_ROOTS.some((root) => root.path === body.workspaceRoot)) {
+    return { error: 'ROOT_NOT_ALLOWED' };
+  }
   let argv: string[];
   switch (body.templateId) {
     case 'build':
       argv = ['colcon', 'build', '--base-paths', body.workspaceRoot];
       break;
     case 'launch':
-      if (typeof body.packageName !== 'string' || !body.packageName) return null;
-      if (typeof body.launchFile !== 'string' || !body.launchFile) return null;
+      if (typeof body.packageName !== 'string' || !body.packageName) return { error: 'BAD_REQUEST' };
+      if (typeof body.launchFile !== 'string' || !body.launchFile) return { error: 'BAD_REQUEST' };
       argv = ['ros2', 'launch', body.packageName, body.launchFile];
       break;
     case 'node':
-      if (typeof body.packageName !== 'string' || !body.packageName) return null;
-      if (typeof body.nodeName !== 'string' || !body.nodeName) return null;
+      if (typeof body.packageName !== 'string' || !body.packageName) return { error: 'BAD_REQUEST' };
+      if (typeof body.nodeName !== 'string' || !body.nodeName) return { error: 'BAD_REQUEST' };
       argv = ['ros2', 'run', body.packageName, body.nodeName];
       break;
     case 'visualizer':
-      if (body.visualizer !== 'rviz' && body.visualizer !== 'gazebo') return null;
+      if (body.visualizer !== 'rviz' && body.visualizer !== 'gazebo') return { error: 'BAD_REQUEST' };
       argv = [body.visualizer === 'rviz' ? 'rviz2' : 'gazebo'];
       break;
     default:
-      return null;
+      return { error: 'BAD_REQUEST' };
   }
   return {
-    protocol: 2,
-    templateId: body.templateId,
-    argv,
-    cwd: body.workspaceRoot,
-    env: {},
-    dryRun: true,
-    warnings: [],
+    data: {
+      protocol: 2,
+      templateId: body.templateId,
+      argv,
+      cwd: body.workspaceRoot,
+      env: {},
+      dryRun: true,
+      warnings: [],
+    },
   };
 }
 
@@ -402,23 +414,30 @@ export function createMockAgentTransport(): MockAgentTransport {
         return Promise.resolve(success(data) as ApiEnvelope<T>);
       }
       if (path === '/api/execution/plan' && isRecord(body)) {
-        const data = executionPlan(body);
-        if (!data) {
+        const result = executionPlan(body);
+        if ('error' in result) {
           return Promise.resolve({
             ok: false,
-            error: { code: 'BAD_REQUEST', message: 'mock: invalid execution plan' },
+            error: {
+              code: result.error,
+              message: result.error === 'ROOT_NOT_ALLOWED' ? 'mock: root not allowed' : 'mock: invalid execution plan',
+            },
           });
         }
-        return Promise.resolve(success(data) as ApiEnvelope<T>);
+        return Promise.resolve(success(result.data) as ApiEnvelope<T>);
       }
       if (path === '/api/execution/start' && isRecord(body)) {
-        const plan = executionPlan(body);
-        if (!plan) {
+        const result = executionPlan(body);
+        if ('error' in result) {
           return Promise.resolve({
             ok: false,
-            error: { code: 'BAD_REQUEST', message: 'mock: invalid execution start' },
+            error: {
+              code: result.error,
+              message: result.error === 'ROOT_NOT_ALLOWED' ? 'mock: root not allowed' : 'mock: invalid execution start',
+            },
           });
         }
+        const plan = result.data;
         const dryRun = body.dryRun !== false;
         if (dryRun) {
           return Promise.resolve(success(plan satisfies StartExecutionData) as ApiEnvelope<T>);

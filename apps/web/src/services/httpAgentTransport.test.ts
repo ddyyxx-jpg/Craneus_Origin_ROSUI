@@ -95,7 +95,7 @@ describe('createHttpAgentTransport', () => {
           displayCommand: 'code -g /tmp/ws/a.yaml:2:3',
           opened: false,
         },
-        body: { path: '/tmp/ws/a.yaml', line: 2, column: 3, dryRun: true },
+        body: { path: '/tmp/ws/a.yaml', line: 2, column: 3 },
       },
     ];
 

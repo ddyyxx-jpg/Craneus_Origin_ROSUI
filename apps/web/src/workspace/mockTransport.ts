@@ -10,6 +10,15 @@ import type {
   WorkspaceOpenResult,
   WorkspaceSnapshot,
 } from '../services/agentClient';
+import type {
+  ListProcessesData,
+  PlanExecutionData,
+  PreviewParamWriteData,
+  ProcessInfo,
+  StartExecutionData,
+  StopExecutionData,
+  WriteParamData,
+} from '../services/m2Client';
 import type { AgentTransport } from '../services/agentClient';
 
 export const MOCK_ROOTS = [
@@ -22,6 +31,8 @@ const SCANNED_AT = '2026-11-29T05:30:16Z';
 
 function snapshotFor(root: string, workspaceId: string): WorkspaceSnapshot {
   const isNav = root === MOCK_ROOTS[0].path;
+  // 数组 fixture 仅挂在第三个工作区，避免改变前两个工作区既有的 paramSources 数量契约。
+  const hasArraySource = root === MOCK_ROOTS[2].path;
   const paramFile = {
     id: `${workspaceId}-params`,
     path: `${root}/config/params.yaml`,
@@ -30,8 +41,12 @@ function snapshotFor(root: string, workspaceId: string): WorkspaceSnapshot {
     size: 512,
     modifiedAt: SCANNED_AT,
     parseStatus: 'ok' as const,
-    paramCount: 2,
-    sourceIds: [`${workspaceId}-gain`, `${workspaceId}-tolerance`],
+    paramCount: hasArraySource ? 3 : 2,
+    sourceIds: [
+      `${workspaceId}-gain`,
+      `${workspaceId}-tolerance`,
+      ...(hasArraySource ? [`${workspaceId}-array`] : []),
+    ],
   };
   const sources: ParamSourceRef[] = [
     {
@@ -60,6 +75,23 @@ function snapshotFor(root: string, workspaceId: string): WorkspaceSnapshot {
       value: 0.05,
       editableInVscode: true,
     },
+    ...(hasArraySource
+      ? [
+          {
+            sourceId: `${workspaceId}-array`,
+            filePath: paramFile.path,
+            relativePath: paramFile.relativePath,
+            line: 10,
+            column: 7,
+            keyPath: 'gain_array',
+            group: null,
+            name: 'gain_array',
+            valueType: 'string_array' as const,
+            value: ['1.25', 'gain'],
+            editableInVscode: true,
+          },
+        ]
+      : []),
   ];
   return {
     workspaceId,
@@ -116,6 +148,141 @@ function rootId(root: string): string {
   return `mock-${root.split('/').filter(Boolean).at(-1) ?? 'workspace'}`;
 }
 
+function findSource(sourceId: unknown): { source: ParamSourceRef; root: string; workspaceId: string } | null {
+  if (typeof sourceId !== 'string') return null;
+  for (const root of MOCK_ROOTS) {
+    const workspaceId = rootId(root.path);
+    const source = snapshotFor(root.path, workspaceId).paramSources.find((item) => item.sourceId === sourceId);
+    if (source) return { source, root: root.path, workspaceId };
+  }
+  return null;
+}
+
+function isScalar(value: unknown): value is null | boolean | number | string {
+  return value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string';
+}
+
+// 真实 param-write 后端只接受标量或非空扁平数组；空数组、嵌套 map/array 均返回 BAD_REQUEST。
+function isWritableParamValue(value: unknown): value is PreviewParamWriteData['after'] {
+  return isScalar(value) || (Array.isArray(value) && value.length > 0 && value.every(isScalar));
+}
+
+function jsonType(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
+function deepEqual(left: unknown, right: unknown): boolean {
+  if (jsonType(left) !== jsonType(right)) return false;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((item, index) => deepEqual(item, right[index]));
+  }
+  if (isRecord(left) && isRecord(right)) {
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) return false;
+    return leftKeys.every(
+      (key) => Object.prototype.hasOwnProperty.call(right, key) && deepEqual(left[key], right[key]),
+    );
+  }
+  return left === right;
+}
+
+function yamlScalar(value: PreviewParamWriteData['after']): string {
+  if (value === null) return 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number' || typeof value === 'string') return String(value);
+  return JSON.stringify(value);
+}
+
+function yamlFragment(keyPath: string, value: PreviewParamWriteData['after']): string {
+  const parts = keyPath.split('.');
+  const leaf = parts.pop() ?? keyPath;
+  const lines = [`${leaf}: ${yamlScalar(value)}`];
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    lines.unshift(`  ${parts[index]}:`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function previewData(body: Record<string, unknown>): PreviewParamWriteData | null {
+  const found = findSource(body.sourceId);
+  if (!found) return null;
+  if (typeof body.filePath !== 'string' || body.filePath !== found.source.filePath) return null;
+  if (typeof body.keyPath !== 'string' || body.keyPath !== found.source.keyPath) return null;
+  if (!('expectedValue' in body) || !deepEqual(body.expectedValue, found.source.value)) return null;
+  if (!isWritableParamValue(body.newValue)) return null;
+  const before = yamlFragment(found.source.keyPath, found.source.value);
+  const after = yamlFragment(found.source.keyPath, body.newValue);
+  return {
+    protocol: 2,
+    sourceId: found.source.sourceId,
+    keyPath: found.source.keyPath,
+    line: found.source.line,
+    column: found.source.column,
+    before,
+    after,
+    unifiedDiff: [
+      `--- a/${found.source.relativePath}`,
+      `+++ b/${found.source.relativePath}`,
+      `@@ -${found.source.line},1 +${found.source.line},1 @@`,
+      ...before.trimEnd().split('\n').map((line) => `-${line}`),
+      ...after.trimEnd().split('\n').map((line) => `+${line}`),
+    ].join('\n'),
+    wouldWrite: true,
+  };
+}
+
+type ExecutionPlanResult =
+  | { data: PlanExecutionData }
+  | { error: 'ROOT_NOT_ALLOWED' | 'BAD_REQUEST' };
+
+function executionPlan(body: Record<string, unknown>): ExecutionPlanResult {
+  if (typeof body.workspaceRoot !== 'string' || typeof body.templateId !== 'string') {
+    return { error: 'BAD_REQUEST' };
+  }
+  // 真实后端 execution/plan 对 workspaceRoot 做 allowedRoots 校验，越界返回 ROOT_NOT_ALLOWED。
+  if (!MOCK_ROOTS.some((root) => root.path === body.workspaceRoot)) {
+    return { error: 'ROOT_NOT_ALLOWED' };
+  }
+  let argv: string[];
+  switch (body.templateId) {
+    case 'build':
+      argv = ['colcon', 'build', '--base-paths', body.workspaceRoot];
+      break;
+    case 'launch':
+      if (typeof body.packageName !== 'string' || !body.packageName) return { error: 'BAD_REQUEST' };
+      if (typeof body.launchFile !== 'string' || !body.launchFile) return { error: 'BAD_REQUEST' };
+      argv = ['ros2', 'launch', body.packageName, body.launchFile];
+      break;
+    case 'node':
+      if (typeof body.packageName !== 'string' || !body.packageName) return { error: 'BAD_REQUEST' };
+      if (typeof body.nodeName !== 'string' || !body.nodeName) return { error: 'BAD_REQUEST' };
+      argv = ['ros2', 'run', body.packageName, body.nodeName];
+      break;
+    case 'visualizer':
+      if (body.visualizer !== 'rviz' && body.visualizer !== 'gazebo') return { error: 'BAD_REQUEST' };
+      argv = [body.visualizer === 'rviz' ? 'rviz2' : 'gazebo'];
+      break;
+    default:
+      return { error: 'BAD_REQUEST' };
+  }
+  return {
+    data: {
+      protocol: 2,
+      templateId: body.templateId,
+      argv,
+      cwd: body.workspaceRoot,
+      env: {},
+      dryRun: true,
+      warnings: [],
+    },
+  };
+}
+
+const MOCK_PROCESSES: ProcessInfo[] = [];
+
 export interface MockAgentTransport extends AgentTransport {
   readonly calls: AgentEnvelopeCall[];
 }
@@ -136,6 +303,20 @@ export function createMockAgentTransport(): MockAgentTransport {
     ): Promise<ApiEnvelope<T>> {
       void options;
       calls.push({ method, path, body });
+      const globals = globalThis as unknown as {
+        __rosuiM2NextError?: { code?: unknown; message?: unknown };
+      };
+      const nextError = globals.__rosuiM2NextError;
+      if (nextError) {
+        delete globals.__rosuiM2NextError;
+        return Promise.resolve({
+          ok: false,
+          error: {
+            code: typeof nextError.code === 'string' ? nextError.code : 'BAD_REQUEST',
+            message: typeof nextError.message === 'string' ? nextError.message : 'mock: forced error',
+          },
+        } as ApiEnvelope<T>);
+      }
       if (path === '/api/health') {
         return Promise.resolve(
           success({
@@ -196,6 +377,136 @@ export function createMockAgentTransport(): MockAgentTransport {
             configPath: '/home/ddyyxx/.config/rosui/workspaces.json',
           }) as ApiEnvelope<T>,
         );
+      }
+      if (path === '/api/param/write/preview' && isRecord(body)) {
+        const data = previewData(body);
+        if (!data) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'BAD_REQUEST', message: 'mock: invalid param write preview' },
+          });
+        }
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/param/write' && isRecord(body)) {
+        const preview = previewData(body);
+        if (!preview) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'BAD_REQUEST', message: 'mock: invalid param write' },
+          });
+        }
+        const dryRun = body.dryRun !== false;
+        if (!dryRun && body.allowWrite !== true) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'WRITE_DISABLED', message: 'mock: write not allowed' },
+          });
+        }
+        const data: WriteParamData = {
+          protocol: 2,
+          sourceId: preview.sourceId,
+          rewrittenPath: `${preview.keyPath}.mock`,
+          backupPath: dryRun ? null : `${preview.keyPath}.bak`,
+          bytesWritten: dryRun ? 0 : JSON.stringify(preview.after).length,
+          wouldWrite: true,
+        };
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/execution/plan' && isRecord(body)) {
+        const result = executionPlan(body);
+        if ('error' in result) {
+          return Promise.resolve({
+            ok: false,
+            error: {
+              code: result.error,
+              message: result.error === 'ROOT_NOT_ALLOWED' ? 'mock: root not allowed' : 'mock: invalid execution plan',
+            },
+          });
+        }
+        return Promise.resolve(success(result.data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/execution/start' && isRecord(body)) {
+        const result = executionPlan(body);
+        if ('error' in result) {
+          return Promise.resolve({
+            ok: false,
+            error: {
+              code: result.error,
+              message: result.error === 'ROOT_NOT_ALLOWED' ? 'mock: root not allowed' : 'mock: invalid execution start',
+            },
+          });
+        }
+        const plan = result.data;
+        const dryRun = body.dryRun !== false;
+        if (dryRun) {
+          return Promise.resolve(success(plan satisfies StartExecutionData) as ApiEnvelope<T>);
+        }
+        if (body.allowExecute !== true) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'WRITE_DISABLED', message: 'mock: execute not allowed' },
+          });
+        }
+        const processId = `mock-process-${MOCK_PROCESSES.length + 1}`;
+        const startedAt = '2026-12-03T00:00:00Z';
+        const data: StartExecutionData = {
+          protocol: 2,
+          processId,
+          templateId: plan.templateId,
+          argv: plan.argv,
+          cwd: plan.cwd,
+          dryRun: false,
+          startedAt,
+          pid: 40000 + MOCK_PROCESSES.length + 1,
+        };
+        MOCK_PROCESSES.push({
+          processId,
+          templateId: plan.templateId,
+          argv: plan.argv,
+          cwd: plan.cwd,
+          pid: data.pid,
+          startedAt,
+          running: true,
+          exitCode: null,
+        });
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/execution/stop' && isRecord(body)) {
+        const processId = body.processId;
+        if (typeof processId !== 'string') {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'BAD_REQUEST', message: 'mock: invalid processId' },
+          });
+        }
+        const process = MOCK_PROCESSES.find((item) => item.processId === processId);
+        if (!process) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'NOT_FOUND', message: 'mock: process not found' },
+          });
+        }
+        if (!process.running) {
+          const data: StopExecutionData = {
+            protocol: 2,
+            processId,
+            stopped: false,
+            exitCode: process.exitCode,
+          };
+          return Promise.resolve(success(data) as ApiEnvelope<T>);
+        }
+        process.running = false;
+        process.exitCode = 0;
+        const data: StopExecutionData = { protocol: 2, processId, stopped: true, exitCode: 0 };
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/execution/processes') {
+        const data: ListProcessesData = {
+          protocol: 2,
+          processes: MOCK_PROCESSES.map((process) => ({ ...process, argv: [...process.argv] })),
+        };
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
       }
       if (path === '/api/vscode/open' && isRecord(body)) {
         if (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -112,6 +113,11 @@ def atomic_write_bytes(
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
+        try:
+            existing_mode = stat.S_IMODE(os.stat(target_path).st_mode)
+        except FileNotFoundError:
+            existing_mode = 0o600
+        os.chmod(tmp_path, existing_mode)
         if backup is not None:
             os.replace(target_path, backup)
             _fsync_dir(parent)

@@ -34,7 +34,13 @@ if __package__ in (None, ""):
     __package__ = _package_name
 
 from . import __version__
-from .api import project_routes, vscode_routes, workspace_routes
+from .api import (
+    execution_routes,
+    param_write_routes,
+    project_routes,
+    vscode_routes,
+    workspace_routes,
+)
 from .security import (
     AgentError,
     check_token,
@@ -101,6 +107,14 @@ class RosuiAgent:
                 ))
             if route in project_routes.PROJECT_ROUTES:
                 return _status(project_routes.handle_project_request(
+                    method, path, body, options=self.options
+                ))
+            if route in param_write_routes.PARAM_WRITE_ROUTES:
+                return _status(param_write_routes.handle_param_write_request(
+                    method, path, body, options=self.options
+                ))
+            if route in execution_routes.EXECUTION_ROUTES:
+                return _status(execution_routes.handle_execution_request(
                     method, path, body, options=self.options
                 ))
             raise AgentError("NOT_FOUND", "unknown API route")

@@ -90,6 +90,7 @@ export interface WorkspaceController {
   readonly client: AgentClient;
   selectRoot(id: string): void;
   loadActiveRoot(): Promise<void>;
+  rescan(): Promise<void>;
   openSource(source: ParamSourceRef): Promise<void>;
   loadRecent(): Promise<void>;
   dispose(): void;
@@ -144,6 +145,36 @@ export function createWorkspaceController(
       } catch (error) {
         if (isStale(requestId, generation)) return;
         dispatch({ type: 'load-error', notice: `扫描失败：${failureMessage(error)}` });
+      } finally {
+        finish(requestId);
+      }
+    },
+    async rescan() {
+      const current = getState();
+      const root = current.roots.find((item) => item.id === current.activeId);
+      if (!root) return;
+      const requestId = ++generation;
+      const controller = new AbortController();
+      pending.set(requestId, controller);
+      dispatch({ type: 'load-start', notice: `正在重新扫描工作区：${root.label}` });
+      try {
+        const scanned = await unwrap(
+          await client.scanWorkspace({
+            root: root.path,
+            workspaceId: current.activeId,
+            signal: controller.signal,
+          }),
+        );
+        if (isStale(requestId, generation)) return;
+        dispatch({
+          type: 'snapshot',
+          snapshot: scanned.snapshot,
+          recent: current.recent,
+          notice: `已重新扫描 ${scanned.snapshot.packages.length} 个包 / ${scanned.snapshot.paramSources.length} 个参数源`,
+        });
+      } catch (error) {
+        if (isStale(requestId, generation)) return;
+        dispatch({ type: 'load-error', notice: `重新扫描失败：${failureMessage(error)}` });
       } finally {
         finish(requestId);
       }

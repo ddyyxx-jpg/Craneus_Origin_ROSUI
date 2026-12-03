@@ -106,14 +106,24 @@ export function ParamSourceList({
                   </div>
                   <div data-testid="param-consumer-value">{formatValue(consumer.valueFor(source))}</div>
                 </div>
-                <button
-                  type="button"
-                  data-testid="param-consumer-open"
-                  aria-label={`在 VSCode 打开 ${source.keyPath}`}
-                  onClick={() => consumer.openInVscode(source)}
-                >
-                  在 VSCode 打开
-                </button>
+                <div className="param-consumer-actions">
+                  <button
+                    type="button"
+                    data-testid="param-write-entry"
+                    aria-label={`写回 ${source.keyPath}`}
+                    onClick={() => consumer.openWrite(source)}
+                  >
+                    写回
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="param-consumer-open"
+                    aria-label={`在 VSCode 打开 ${source.keyPath}`}
+                    onClick={() => consumer.openInVscode(source)}
+                  >
+                    在 VSCode 打开
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -153,7 +163,10 @@ export function ParamValueNodeComponent({
             <SourceMeta source={data.source} />
           </div>
           <div data-testid="param-source-value">{formatValue(data.currentValue())}</div>
-          <button type="button" data-testid="param-open-vscode" onClick={open}>在 VSCode 打开</button>
+          <div className="param-source-actions">
+            <button type="button" data-testid="param-write-entry" onClick={() => data.openWrite()}>写回</button>
+            <button type="button" data-testid="param-open-vscode" onClick={open}>在 VSCode 打开</button>
+          </div>
         </div>
       </div>
     </ParamNodeSkeleton>
@@ -196,13 +209,22 @@ export function ParamGroupNodeComponent({
                   <div><SourceMeta source={source} /></div>
                   <div data-testid="param-group-value">{formatValue(data.valueFor(source))}</div>
                 </div>
-                <button
-                  type="button"
-                  data-testid="param-group-open"
-                  onClick={() => open(source)}
-                >
-                  在 VSCode 打开
-                </button>
+                <div className="param-group-actions">
+                  <button
+                    type="button"
+                    data-testid="param-write-entry"
+                    onClick={() => data.openWrite(source)}
+                  >
+                    写回
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="param-group-open"
+                    onClick={() => open(source)}
+                  >
+                    在 VSCode 打开
+                  </button>
+                </div>
               </div>
             ))}
           </div>

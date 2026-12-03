@@ -38,6 +38,8 @@ describe('createAgentClient', () => {
     await expect(
       client.openInVscode({ path: '/tmp/ws/a.yaml', line: 2, column: 3, dryRun: false }),
     ).resolves.toEqual({ ok: false, error: { code: 'VSCODE_NOT_FOUND', message: 'no code' } });
+    transport.replies.push({ ok: true, data: undefined });
+    await client.openInVscode({ path: '/tmp/ws/a.yaml', line: 2, column: 3 });
 
     expect(transport.calls).toEqual([
       { method: 'GET', path: '/api/health', body: undefined },
@@ -48,6 +50,11 @@ describe('createAgentClient', () => {
         method: 'POST',
         path: '/api/vscode/open',
         body: { path: '/tmp/ws/a.yaml', line: 2, column: 3, dryRun: false },
+      },
+      {
+        method: 'POST',
+        path: '/api/vscode/open',
+        body: { path: '/tmp/ws/a.yaml', line: 2, column: 3 },
       },
     ]);
   });

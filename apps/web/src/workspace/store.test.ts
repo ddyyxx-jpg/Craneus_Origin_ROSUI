@@ -6,6 +6,7 @@ import {
   type ApiEnvelope,
   type RecentWorkspace,
   type WorkspaceOpenResult,
+  type ScanResult,
 } from '../services/agentClient';
 import { createMockAgentTransport, MOCK_ROOTS } from './mockTransport';
 import {
@@ -55,20 +56,54 @@ function openResult(root: string, workspaceId = `mock-${root}`): WorkspaceOpenRe
   };
 }
 
+function scanResult(root: string, workspaceId: string, value: number): ScanResult {
+  return {
+    workspaceId,
+    root,
+    snapshot: {
+      workspaceId,
+      root,
+      packages: [],
+      launchFiles: [],
+      parameterFiles: [],
+      paramSources: [{
+        sourceId: `${workspaceId}-gain`,
+        filePath: `${root}/config/params.yaml`,
+        relativePath: 'config/params.yaml',
+        line: 4,
+        column: 7,
+        keyPath: 'gain',
+        group: null,
+        name: 'gain',
+        valueType: 'double',
+        value,
+        editableInVscode: true,
+      }],
+      diagnostics: [],
+      scannedAt: '2026-12-03T00:00:00Z',
+    },
+    durationMs: 12,
+    indexedFiles: 2,
+  };
+}
+
 class DeferredOpenTransport implements AgentTransport {
   deferRecentResponses = false;
   readonly requests: Array<{ root: string; signal?: AbortSignal }> = [];
   readonly recentSignals: Array<AbortSignal | undefined> = [];
   readonly recentRequests: Array<{ path: string; signal?: AbortSignal }> = [];
+  readonly scanRequests: Array<{ root: string; workspaceId?: string; signal?: AbortSignal }> = [];
   readonly pendingRecent: Array<Deferred<ApiEnvelope<{ workspaces: RecentWorkspace[]; configPath: string }>>> = [];
   private readonly pending: Array<Deferred<ApiEnvelope<WorkspaceOpenResult>>> = [];
+  private readonly pendingScans: Array<Deferred<ApiEnvelope<ScanResult>>> = [];
 
   request<T>(
     method: 'GET' | 'POST',
     path: string,
-    body?: unknown,
+    requestBodyValue?: unknown,
     options?: AgentRequestOptions,
   ): Promise<ApiEnvelope<T>> {
+    const body = requestBodyValue;
     if (method === 'GET' && path === '/api/workspace/recent') {
       this.recentRequests.push({ path, signal: options?.signal });
       this.recentSignals.push(options?.signal);
@@ -83,6 +118,17 @@ class DeferredOpenTransport implements AgentTransport {
           configPath: '/tmp/workspaces.json',
         }),
       );
+      return next.promise as Promise<ApiEnvelope<T>>;
+    }
+    if (method === 'POST' && path === '/api/workspace/scan') {
+      const requestBody = body !== null && typeof body === 'object' ? body as Record<string, unknown> : {};
+      this.scanRequests.push({
+        root: typeof requestBody.root === 'string' ? requestBody.root : '',
+        workspaceId: typeof requestBody.workspaceId === 'string' ? requestBody.workspaceId : undefined,
+        signal: options?.signal,
+      });
+      const next = deferred<ApiEnvelope<ScanResult>>();
+      this.pendingScans.push(next);
       return next.promise as Promise<ApiEnvelope<T>>;
     }
     if (method !== 'POST' || path !== '/api/workspace/open') {
@@ -109,6 +155,16 @@ class DeferredOpenTransport implements AgentTransport {
 
   abortSignal(index: number): AbortSignal | undefined {
     return this.requests[index]?.signal;
+  }
+
+  scanAbortSignal(index: number): AbortSignal | undefined {
+    return this.scanRequests[index]?.signal;
+  }
+
+  settleScan(index: number, envelope: ApiEnvelope<ScanResult>): void {
+    const item = this.pendingScans[index];
+    if (!item) throw new Error(`missing pending scan ${index}`);
+    item.resolve(envelope);
   }
 
   recentAbortSignal(index: number): AbortSignal | undefined {
@@ -365,5 +421,63 @@ describe('workspace controller race handling', () => {
     await inFlight;
 
     expect(state().recent).toEqual([]);
+  });
+});
+
+describe('workspace controller rescan', () => {
+  it('replaces the snapshot from scanWorkspace while keeping recent workspaces', async () => {
+    const transport = new DeferredOpenTransport();
+    const { controller, state } = controllerWith(transport);
+    await controller.loadRecent();
+    controller.selectRoot('adaptive_lio_ws');
+    const load = controller.loadActiveRoot();
+    transport.settle(0, success(openResult(MOCK_ROOTS[1].path, 'mock-adaptive_lio_ws')));
+    await load;
+
+    const rescan = controller.rescan();
+    expect(transport.scanRequests).toHaveLength(1);
+    expect(transport.scanRequests[0]).toMatchObject({
+      root: MOCK_ROOTS[1].path,
+      workspaceId: 'adaptive_lio_ws',
+    });
+    expect(transport.scanAbortSignal(0)?.aborted).toBe(false);
+    expect(state().status).toBe('loading');
+
+    transport.settleScan(0, success(scanResult(MOCK_ROOTS[1].path, 'mock-adaptive_lio_ws', 3.5)));
+    await rescan;
+    expect(state().status).toBe('ready');
+    expect(state().snapshot?.paramSources[0]?.value).toBe(3.5);
+    expect(state().recent.map((item) => item.workspaceId)).toEqual(['mock-adaptive_lio_ws']);
+    expect(state().notice).toContain('已重新扫描');
+  });
+
+  it('drops stale rescan responses after a root switch', async () => {
+    const transport = new DeferredOpenTransport();
+    const { controller, state } = controllerWith(transport);
+    const stale = controller.rescan();
+    expect(transport.scanAbortSignal(0)?.aborted).toBe(false);
+
+    controller.selectRoot('adaptive_lio_ws');
+    expect(transport.scanAbortSignal(0)?.aborted).toBe(true);
+
+    const fresh = controller.rescan();
+    transport.settleScan(1, success(scanResult(MOCK_ROOTS[1].path, 'mock-adaptive_lio_ws', 9)));
+    await fresh;
+    expect(state().snapshot?.paramSources[0]?.value).toBe(9);
+
+    transport.settleScan(0, success(scanResult(MOCK_ROOTS[0].path, 'mock-nav2027_ws', 1)));
+    await stale;
+    expect(state().activeId).toBe('adaptive_lio_ws');
+    expect(state().snapshot?.paramSources[0]?.value).toBe(9);
+  });
+
+  it('reports a rescan failure without clearing the previous snapshot', async () => {
+    const transport = new DeferredOpenTransport();
+    const { controller, state } = controllerWith(transport);
+    const rescan = controller.rescan();
+    transport.settleScan(0, { ok: false, error: { code: 'SCAN_FAILED', message: 'scan failed' } });
+    await rescan;
+    expect(state().status).toBe('error');
+    expect(state().notice).toBe('重新扫描失败：scan failed');
   });
 });

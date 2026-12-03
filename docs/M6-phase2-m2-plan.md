@@ -12,7 +12,7 @@
 - **生产 ROS 工作区写回一直开放（产品能力上，非 S-later opt-in）**：`allowWrite` 默认仍由应用设置控制，但不再限制“只能 tempfile”；写回目标按 `ParamSourceRef` + realpath 白名单 + 备份/原子写执行。**测试仍不得写用户原仓库 `/home/ddyyxx/ROSWORK` 源文件**：所有真实写回测试用 `tempfile.TemporaryDirectory()` 或临时副本，ROSWORK smoke 只读。
 - **大量代码编辑只用 VSCode**：产品上 ROSUI **不内置通用代码编辑器**，S3 只做单键 YAML 的 diff 预览/逐项确认 + “在 VSCode 打开”入口（复用现有 `dryRun`/open 路由语义，git 插件由用户 VSCode 自行处理）；协作上本轮大批量实现尽量切成小补丁、写域互不重叠，便于用户在 VSCode 里审。
 - **开 protocol 2**：写正式 **M2 / protocol 2 附录**（新建 `docs/M6-phase2-protocol2.md` 作为计划中的交付物），声明新路由/事件/设置的版本归属；旧 `M1 / protocol 1` 完全不变（health 仍报 `protocol:1/mode:'m1'`，旧 envelope/ErrorCode/DTO 冻结）。建议每个新响应的 `data` 里带 `protocol: 2`。
-- **危险操作全部进应用设置 UI sidecar（localStorage `rosui.m2.settings.v1`，不落盘到服务端文件，不进 GraphIR、不改 protocol 1 DTO）**：`allowProductionWrite`、`vscodeDryRun`、`watcherEnabled` + `watcherIntervalMs`（默认 1000ms，建议 300–5000ms）、`executionDryRun`。默认值仍是安全侧（生产写回默认关、watcher 默认关、VSCode/执行默认 dry-run）；**用户打开后才生效，且真执行/生产写回仍需当前对话明确授权**——该句为**推荐**授权方式而非硬阻塞（用户已接受授权方式且能力“一直开放”）。
+- **危险操作全部进应用设置 UI sidecar（localStorage `rosui.m2.settings.v1`，不落盘到服务端文件，不进 GraphIR、不改 protocol 1 DTO）**：`allowProductionWrite`、`vscodeDryRun`、`watcherEnabled` + `watcherIntervalMs`（默认 1000ms，建议 300–5000ms）、`executionDryRun`。默认值仍是安全侧（生产写回默认关、watcher 默认关、VSCode/执行默认 dry-run）；**前端开关打开（生产写回即发送 `allowWrite=true`）后才生效，且真执行/生产写回仍需当前对话明确授权（推荐）**——该句为**推荐**授权方式而非硬阻塞（用户已接受授权方式且能力“一直开放”）。
 - **watcher 通道：轮询**（用户接受推荐）：前端按设置间隔只读轮询 `POST /api/workspace/scan`；去抖 200–300ms、同 YAML 串行化、外部改动提示 diff 不静默覆盖；**不引入 SSE/WebSocket**，S4 不开新事件通道。当前 watcher 只读轮询，不读取写入来源，无 origin token 回声抑制，不声称已实现自写回抑制回声。
 
 ## 1. 冻结边界（M1/protocol 1 不可回退）与产品边界
@@ -21,13 +21,13 @@
 
 - `GraphIR v1`（`packages/ir/src/index.ts` 的 `GraphIR` 与 `parseGraph().strict()`）不变；workspace/package/launch/param source/diagnostics/UI session 不进 GraphIR；折叠状态进 UI sidecar。
 - 所有 M1 `/api/*` 仍为 `{ ok, data?, error? }` envelope 与既有 `ErrorCode` 集合：`UNAUTHORIZED | ROOT_NOT_ALLOWED | PATH_ESCAPE | NOT_FOUND | SCAN_FAILED | VSCODE_NOT_FOUND | PROJECT_INVALID | WRITE_DISABLED | BAD_REQUEST`；transport 本地失败仍映射 `BAD_REQUEST`，不新增 `TIMEOUT`/`UNAVAILABLE`。M2 新路由复用既有 ErrorCode 集合，不新增码（如确需新增，须明确列出并标为待 lead 终审）。
-- agent 仍只绑 `127.0.0.1:8787`，所有 `/api/*` 带 `X-Rosui-Token`，路径 realpath 后必须在白名单 root 内；`WRITE_DISABLED` 仍是“写回未启用”的显式错误码。M2 生产写回由 `allowProductionWrite` 设置打开 + 当前对话授权后解除，不再因“是生产 root”而永久禁用。
+- agent 仍只绑 `127.0.0.1:8787`，所有 `/api/*` 带 `X-Rosui-Token`，路径 realpath 后必须在白名单 root 内；`WRITE_DISABLED` 仍是“写回未启用”的显式错误码。生产写回守卫在前端设置层：`allowProductionWrite` 是应用设置（默认 false），UI 据此决定是否发送 `allowWrite=true`；服务端不识别该设置，只强制 `allowWrite` 与 `dryRun` 双守卫。
 - 原子写/备份沿用契约 §4.7：同目录临时文件 → `flush`/`fsync` → `os.replace` → 目录 `fsync`（可行时）；备份命名 `<basename>.bak-<UTCCompact>-<pid>-<uuid>`，冲突不覆盖；失败原文件不变；禁止跟随 symlink 写入。
 - 现有 `data-testid` 全部保持；新增 e2e 只用新 testid，不复用/覆盖旧选择器。初始画布仍为 5 节点 / 1 连线，`e2e/workspace-shell.spec.ts` 断言不放宽。
 
 ### 1.2 产品边界
 
-- **写回能力**：按 `ParamSourceRef` + realpath 白名单 + 备份/原子写执行，安全护栏不丢：`expectedValue` 校验、拒绝 alias/merge/multiline/复杂节点、token/loopback、失败原文件不变、备份命名与原子写沿用契约 §4.7。生产工作区写回一直开放（产品能力层面），仅受应用设置默认安全值与当前对话授权约束。
+- **写回能力**：按 `ParamSourceRef` + realpath 白名单 + 备份/原子写执行，安全护栏不丢：`expectedValue` 校验、拒绝 alias/merge/multiline/复杂节点、token/loopback、失败原文件不变、备份命名与原子写沿用契约 §4.7。生产工作区写回一直开放（产品能力层面），仅受前端设置层 `allowProductionWrite` 默认安全值（决定是否发送 `allowWrite=true`）与服务端 `allowWrite`/`dryRun` 双守卫约束。
 - **编辑器边界**：ROSUI **不内置通用代码编辑器**；S3 只做单键 YAML 的 diff 预览/逐项确认 + “在 VSCode 打开”入口（复用现有 `dryRun`/open 路由语义，git 插件由用户 VSCode 自行处理）。大批量代码编辑在用户 VSCode 里完成。
 - **设置边界**：危险操作开关全在应用设置 UI sidecar（localStorage `rosui.m2.settings.v1`，不落盘到服务端文件，不进 GraphIR、不改 protocol 1 DTO）；默认安全侧，用户可在设置面板打开。
 
@@ -49,15 +49,15 @@
 
 ### S2 — 写回 API + protocol 2 附录 ✅ 已完成
 
-- **目标**：把 S1 暴露为受双写守卫控制的 HTTP 路由；preview 可默认只读，write 中 `allowWrite` 可省略（缺省 `false`，更安全），仅显式 `allowWrite=true` 且 `dryRun=false` 才落盘；生产 root 写回由应用设置 `allowProductionWrite` 打开（默认关）+ 当前对话授权后生效，不再“生产 root 一律 WRITE_DISABLED”。
+- **目标**：把 S1 暴露为受双写守卫控制的 HTTP 路由；preview 可默认只读，write 中 `allowWrite` 可省略（缺省 `false`，更安全），仅显式 `allowWrite=true` 且 `dryRun=false` 才落盘；前端设置层用 `allowProductionWrite`（默认关）决定是否发送 `allowWrite=true`，服务端只强制 `allowWrite` 与 `dryRun` 双守卫。
 - **改动/新增文件**：新增 `services/rosui-agent/api/param_write_routes.py`、`services/rosui-agent/tests/agent/test_param_write_routes.py`、`docs/M6-phase2-protocol2.md`；小改 `services/rosui-agent/server.py`（注册 `PARAM_WRITE_ROUTES` 到 dispatch）、`services/rosui-agent/security.py`（复用 `AgentError`/envelope/HTTP_STATUS，不改 ErrorCode 集合）；只读复用 `param_write/yaml_rewrite.py`、`sidecar/atomic.py`。
 - **接口形状（M2 新路由，protocol 2；沿用 envelope）**：
-  - `POST /api/param/write/preview`：请求 `{ sourceId, filePath, keyPath, expectedValue, newValue, dryRun?: true }`；响应 `data = RewritePreview & { protocol: 2 }`（同 S1，含 unifiedDiff），不落盘。错误：`BAD_REQUEST | NOT_FOUND | PATH_ESCAPE | WRITE_DISABLED`。
-  - `POST /api/param/write`：请求 `{ sourceId, filePath, keyPath, expectedValue, newValue, dryRun: boolean, allowWrite?: boolean }`（`allowWrite` 可省略，缺省 `false`，不传即不写）；`sourceId` 必须由当前已索引 `ParamSourceRef` 解析到白名单 root 内的普通文件；响应 `data = RewriteResult & { protocol: 2 }`，`dryRun=true` 时 `wouldWrite=true` 且 `backupPath=null`、不落盘。错误：`BAD_REQUEST | NOT_FOUND | ROOT_NOT_ALLOWED | PATH_ESCAPE | WRITE_DISABLED`（`allowWrite!==true` 或未满足当前对话授权均走 `WRITE_DISABLED`，复用而非新增码）。
-  - **双写守卫**：`dryRun` 默认 `true`（缺省即不写）；`allowWrite` 可省略，缺省 `false`（更安全，不写），仅显式 `true` 且 `dryRun=false` 才落盘；生产 root 还需 `allowProductionWrite=true` 设置打开（默认关）。token/`X-Rosui-Token`、loopback、白名单 realpath 校验不变；不接任意 shell、不走 sudo。
+  - `POST /api/param/write/preview`：请求 `{ sourceId, filePath, keyPath, expectedValue, newValue }`；响应 `data = RewritePreview & { protocol: 2 }`（同 S1，含 unifiedDiff），不落盘。错误：`BAD_REQUEST | NOT_FOUND | PATH_ESCAPE | WRITE_DISABLED`。
+  - `POST /api/param/write`：请求 `{ sourceId, filePath, keyPath, expectedValue, newValue, dryRun: boolean, allowWrite?: boolean }`（`allowWrite` 可省略，缺省 `false`，不传即不写）；`sourceId` 必须由当前已索引 `ParamSourceRef` 解析到白名单 root 内的普通文件；响应 `data = RewriteResult & { protocol: 2 }`，`dryRun=true` 时 `wouldWrite=true` 且 `backupPath=null`、不落盘。错误：`BAD_REQUEST | NOT_FOUND | ROOT_NOT_ALLOWED | PATH_ESCAPE | WRITE_DISABLED`（服务端仅在 `dryRun=false && allowWrite!==true` 时返回 `WRITE_DISABLED`，复用而非新增码；“当前对话授权”仅为前端提示用户确认的推荐做法，非服务端强制）。
+  - **双写守卫**：`dryRun` 默认 `true`（缺省即不写）；`allowWrite` 可省略，缺省 `false`（更安全，不写），仅显式 `true` 且 `dryRun=false` 才落盘；这是服务端唯一强制的写入守卫。前端设置层用 `allowProductionWrite`（默认关）决定是否发送 `allowWrite=true`，服务端不识别该设置。token/`X-Rosui-Token`、loopback、白名单 realpath 校验不变；不接任意 shell、不走 sudo。
   - **写回边界**：atomic 写仅通过同目录临时文件 + `os.replace` 保留目标文件原有 mode，**不执行 `fchown`、不改写 owner/group**；因此 M2 只承诺同 owner 文件写回，跨 owner 写入（含需要提升权限改 owner 的场景）不在 M2 承诺范围，避免越权。
 - **protocol 2 附录**：新建 `docs/M6-phase2-protocol2.md`，声明 M2 新路由/事件/设置的版本归属；每个新响应的 `data` 带 `protocol: 2`；**不新增 ErrorCode**，复用 `WRITE_DISABLED`/`BAD_REQUEST` 等既有码（若实现中判断必须新增码，明确列出并标为待 lead 终审）。旧 `M1 / protocol 1` 完全不变：health 仍报 `protocol:1/mode:'m1'`，旧 envelope/ErrorCode/DTO 冻结。
-- **测试（Python unittest + dispatch 级）**：经 `RosuiAgent.dispatch()` 的真实路由断言 token 缺失→`UNAUTHORIZED`、未知字段→`BAD_REQUEST`、设置未打开时生产 root 即使 `allowWrite=true` 也 `WRITE_DISABLED`、`dryRun=true` 不生成备份、`allowWrite` 缺省被拒、alias/expectedValue 不匹配不落盘、原文件 bytes 不变；响应 `data.protocol===2`、M1 health 仍 `protocol:1`。
+- **测试（Python unittest + dispatch 级）**：经 `RosuiAgent.dispatch()` 的真实路由断言 token 缺失→`UNAUTHORIZED`、未知字段→`BAD_REQUEST`（含 preview 带 `dryRun`）、`dryRun=false && allowWrite!==true` → `WRITE_DISABLED`、`dryRun=true` 不生成备份、`allowWrite` 缺省被拒、alias/expectedValue 不匹配不落盘、原文件 bytes 不变；响应 `data.protocol===2`、M1 health 仍 `protocol:1`。`allowProductionWrite` 只在前端设置层覆盖（决定是否发送 `allowWrite=true`），服务端无生产路径专属测试。
 - **门禁**：agent/project/root 三套 unittest、`python3 -m py_compile` 全部新增/改动 py、`timeout 5 python3 services/rosui-agent/server.py --help` exit 0 且描述仍为 read-only 起步、`git diff --check`；不跑 e2e。
 - **风险与回滚**：风险是新路由误把生产路径当可写。回滚：从 dispatch 移除 `PARAM_WRITE_ROUTES` 并删新增路由/测试/附录文件；不改任何既有 M1 路由行为。
 
@@ -66,9 +66,9 @@
 - **目标**：在参数节点/Inspector 上提供“编辑 → diff 预览 → 逐项确认 → 失败提示”的闭环；用户未确认前只调 preview，不触发 write。**不内置通用代码编辑器**，只做单键 YAML 的 diff 预览/逐项确认 + “在 VSCode 打开”入口（复用现有 `dryRun`/open 路由语义，git 插件由用户 VSCode 自行处理）；提供应用设置面板配置危险操作开关。
 - **改动/新增文件**：新增 `apps/web/src/paramWrite/{model.ts,diff.ts,confirmDialog.tsx,index.ts}`、`apps/web/src/settings/{SettingsPanel.tsx,settings.ts,index.ts}` 与对应 `*.test.ts`；小改 `apps/web/src/services/agentClient.ts`（`AgentClient` 增加 `previewParamWrite` / `writeParam` 两个方法与请求/响应 DTO，不改既有 DTO/ErrorCode）、`apps/web/src/paramNodes/{nodes.tsx,renderers.tsx}` 中挂写入口与“在 VSCode 打开”入口、`apps/web/src/workspace/store.ts`（仅转发写回结果/错误，不改快照结构）、新增 `e2e/m6-param-write.spec.ts` 与 `e2e/fixtures/param-write/**`（mock preview/write envelope）。不改 `packages/ir/**`、`playwright.config.ts`、`apps/web/src/ros/RosClient.ts`（runtime `set_param` 仍走既有 binding，与本步源文件写回分离）。
 - **接口形状（TS DTO，伪签名；请求/响应 DTO 不改既有 M1 类型）**：
-  - `previewParamWrite(req: { sourceId; filePath; keyPath; expectedValue; newValue; dryRun?: true }): Promise<ApiEnvelope<RewritePreview & { protocol: 2 }>>`
+  - `previewParamWrite(req: { sourceId; filePath; keyPath; expectedValue; newValue }): Promise<ApiEnvelope<RewritePreview & { protocol: 2 }>>`
   - `writeParam(req: { sourceId; filePath; keyPath; expectedValue; newValue; dryRun: boolean; allowWrite?: boolean }): Promise<ApiEnvelope<RewriteResult & { protocol: 2 }>>`（`allowWrite` 可省略，缺省 `false`）
-  - UI 先 preview 展示 before/after + unifiedDiff；逐项勾选确认后才以 `dryRun:false, allowWrite:true` 调用 write；错误按 `error.code` 显示（`WRITE_DISABLED` 明确提示“当前 root 未开放写回或设置未打开”）。设置面板维护应用设置 UI sidecar（localStorage `rosui.m2.settings.v1`，不落盘到服务端文件，不进 GraphIR、不改 protocol 1 DTO）的 `allowProductionWrite`、`vscodeDryRun`、`watcherEnabled`/`watcherIntervalMs`、`executionDryRun`。
+  - UI 先 preview 展示 before/after + unifiedDiff；逐项勾选确认后才以 `dryRun:false, allowWrite:true` 调用 write；错误按 `error.code` 显示（`WRITE_DISABLED` 明确提示“当前 root 未开放写回或前端设置未打开导致未发送 allowWrite”）。设置面板维护应用设置 UI sidecar（localStorage `rosui.m2.settings.v1`，不落盘到服务端文件，不进 GraphIR、不改 protocol 1 DTO）的 `allowProductionWrite`、`vscodeDryRun`、`watcherEnabled`/`watcherIntervalMs`、`executionDryRun`。
 - **协议版本**：M2 新 DTO 归属 protocol 2（见附录）；前端只调用 S2 的 protocol 2 路由，M1 路由零改动。
 - **测试（vitest + e2e）**：vitest 覆盖 diff 渲染、confirm 状态机、错误 envelope 映射、设置面板默认值与开关、旧 testid 不丢；e2e 用 mock agent 断言只 preview 不落盘、确认按钮才发 write、`WRITE_DISABLED` 提示可见、“在 VSCode 打开”复用 `dryRun` 语义。新增 testid 命名规范：统一 `param-write-` 前缀，如 `param-write-preview`、`param-write-diff-row`、`param-write-confirm-item`、`param-write-confirm-all`、`param-write-error`、`param-write-applied`；禁止复用/覆盖 `current-ir`、`node`、`number-control`、`param-browser` 等旧选择器。
 - **门禁**：`corepack pnpm build`、`corepack pnpm check`、全量 vitest（17 files / 107 tests passed 基线，进入 M2 后应维持）、默认全量 e2e `node node_modules/@playwright/test/cli.js test --workers=1`（当前基线 67 tests → 65 passed + 2 skipped，新增用例另计且不降低既有断言）、隔离 perf e2e `ROSUI_PERF=1 node node_modules/@playwright/test/cli.js test e2e/perf.spec.ts --workers=1`、`git diff --check`；5180/9090 端口不变。
@@ -132,10 +132,10 @@
 
 | # | 原开放问题 | 最终拍板结论 | 影响面 |
 |---|---|---|---|
-| 1 | 生产 ROS 工作区写回何时开放？ | **一直开放（产品能力上，非 S-later opt-in）**；`allowWrite` 默认由应用设置控制，写回按 `ParamSourceRef` + realpath 白名单 + 备份/原子写；安全护栏不丢；测试仍只用 `tempfile.TemporaryDirectory()` 或临时副本，ROSWORK smoke 只读 | S1/S2 白名单与测试隔离；用户原仓库零写入 |
+| 1 | 生产 ROS 工作区写回何时开放？ | **一直开放（产品能力上，非 S-later opt-in）**；前端设置层 `allowProductionWrite`（默认 false）决定是否发送 `allowWrite=true`，服务端只强制 `allowWrite`/`dryRun` 双守卫，写回按 `ParamSourceRef` + realpath 白名单 + 备份/原子写；安全护栏不丢；测试仍只用 `tempfile.TemporaryDirectory()` 或临时副本，ROSWORK smoke 只读 | S1/S2 白名单与测试隔离；用户原仓库零写入 |
 | 2 | 是否开 protocol 2？ | **开**；新建 `docs/M6-phase2-protocol2.md` 声明 M2 新路由/事件/设置版本归属，新响应 `data` 带 `protocol: 2`；**不新增 ErrorCode**（复用 `WRITE_DISABLED`/`BAD_REQUEST` 等；如必须新增则列出并标待 lead 终审）；旧 `M1 / protocol 1` 完全不变 | health 仍 `protocol:1/mode:'m1'`；M1 envelope/ErrorCode/DTO 冻结 |
 | 3 | watcher 通道选型？ | **轮询**（用户接受推荐）：前端按设置间隔只读轮询 `POST /api/workspace/scan`，去抖 200–300ms、同 YAML 串行、外部改动提示 diff；**不引入 SSE/WebSocket**，S4 不开新事件通道；当前无 origin token 回声抑制 | S4 仅前端改动，零协议通道增量 |
-| 4 | 真执行授权方式？ | 全部危险操作进应用设置 UI sidecar（localStorage `rosui.m2.settings.v1`，不落盘到服务端文件，不进 GraphIR、不改 protocol 1 DTO）：`allowProductionWrite`、`vscodeDryRun`、`watcherEnabled`+`watcherIntervalMs`（默认 1000ms，建议 300–5000ms）、`executionDryRun`；默认安全侧（生产写回关、watcher 关、VSCode/执行 dry-run）；用户打开后才生效，真执行/生产写回仍需当前对话明确授权（**推荐**非硬阻塞） | S3 设置面板、S5 接口、安全边界 |
+| 4 | 真执行授权方式？ | 全部危险操作进应用设置 UI sidecar（localStorage `rosui.m2.settings.v1`，不落盘到服务端文件，不进 GraphIR、不改 protocol 1 DTO）：`allowProductionWrite`、`vscodeDryRun`、`watcherEnabled`+`watcherIntervalMs`（默认 1000ms，建议 300–5000ms）、`executionDryRun`；默认安全侧（生产写回关、watcher 关、VSCode/执行 dry-run）；前端开关打开后才生效（生产写回据此发送 `allowWrite=true`），真执行/生产写回仍需当前对话明确授权（**推荐**非硬阻塞） | S3 设置面板、S5 接口、安全边界 |
 | 5 | ROSWORK smoke 时点与归档？ | **随便测，别动我原仓库**：S6 只读 smoke，允许自由跑只读扫描/核对（不需每次单独授权）；禁止写 ROSWORK 任何源文件/build/install/log 产物；日志/报告放临时目录或 `docs/reviews/`；远端只走 PR，不直推 main、不 force-push | S6 时点与证据口径，默认门禁不受影响 |
 | 6 | M2 分支/PR 策略？ | PR #8 已合并；M2 从合并后 `main` 切 `feat/m6-phase2-m2-full`；**全量 S1–S6 合成单个 M2 PR** 交用户审，lead 不自行 merge；未经当前对话授权不 push | 单一 PR、review 范围、写域落地 |
 

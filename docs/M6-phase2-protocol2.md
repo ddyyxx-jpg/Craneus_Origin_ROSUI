@@ -85,7 +85,7 @@
 - 载体：前端 **UI localStorage sidecar**，key `rosui.m2.settings.v1`；只存在于浏览器本地，不落盘到服务端文件、不上送 server。
 - 类型：`M2Settings { allowProductionWrite: boolean; vscodeDryRun: boolean; watcherEnabled: boolean; watcherIntervalMs: number; executionDryRun: boolean }`
 - 默认值（`DEFAULT_M2_SETTINGS`）：`allowProductionWrite: false`、`vscodeDryRun: true`、`watcherEnabled: false`、`watcherIntervalMs: 1000`、`executionDryRun: true`（安全侧：生产写回关、watcher 关、VSCode/执行 dry-run）。
-- 边界：**不进 GraphIR、不改 protocol 1 DTO**；不修改 M1 §4 的 `.rosui` 落盘契约；用户打开开关后才生效，真执行/生产写回在协议侧由 `allowExecute` / `allowWrite` 显式守卫（推荐仍需当前对话授权）。
+- 边界：**不进 GraphIR、不改 protocol 1 DTO**；不修改 M1 §4 的 `.rosui` 落盘契约；`allowProductionWrite` 仅为前端应用设置（默认 false），UI 据此决定是否向服务端发送 `allowWrite=true`；服务端不识别该设置，只强制 `allowWrite` 与 `dryRun` 双守卫。真执行/生产写回在协议侧由 `allowExecute` / `allowWrite` 显式守卫（推荐仍需当前对话授权）。
 
 ## 5. watcher：轮询，不新增事件通道
 

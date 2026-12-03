@@ -27,7 +27,7 @@
 - 两个新路由族 `param_write_routes` / `execution_routes` 沿用 `{ ok, data?, error? }` envelope；成功 `data.protocol=2`，失败仍为 `{ ok:false, error }`，无 `data.protocol`。
 - 写回 API：`preview` 只读、返回 `before/after/unifiedDiff`；`write` 中 `dryRun` 默认 true，`allowWrite` 可省略（缺省 false，更安全，不传即不写），`dryRun=false && allowWrite!==true` → `WRITE_DISABLED`（复用既有码）。执行链 `dryRun` 默认 true，`allowExecute` 守卫，模板枚举、拒绝 shell 元字符、无 sudo。
 - M1/protocol 1 冻结不变：health `protocol:1/mode:'m1'`；既有 envelope/ErrorCode/DTO/token/loopback 8787/白名单 realpath/备份命名与原子写语义不变；不新增 `TIMEOUT`/`UNAVAILABLE` 或任何 ErrorCode。
-- 设置载体为前端 localStorage key `rosui.m2.settings.v1`：默认 `allowProductionWrite=false`、`vscodeDryRun=true`、`watcherEnabled=false`、`watcherIntervalMs=1000`（clamp 300–5000）、`executionDryRun=true`；不进 GraphIR、不改 protocol 1 DTO。
+- 设置载体为前端 localStorage key `rosui.m2.settings.v1`：默认 `allowProductionWrite=false`、`vscodeDryRun=true`、`watcherEnabled=false`、`watcherIntervalMs=1000`（clamp 300–5000）、`executionDryRun=true`；不进 GraphIR、不改 protocol 1 DTO。`allowProductionWrite` 是前端设置层开关（决定是否发送 `allowWrite=true`），服务端不识别，只强制 `allowWrite` 与 `dryRun` 双守卫。
 
 ## 4. 门禁表（`m2-gate8`，2026-12-03 14:01 CST，12 项串行 exit 0，HEAD 全程钉住 `4b13df3`）
 
@@ -38,7 +38,7 @@
 | `corepack pnpm build` | exit 0；Vite 229 modules，1.11s |
 | `corepack pnpm check` | exit 0；IR 5/5 |
 | 全量 vitest | exit 0；27 files / 156 tests passed |
-| Python unittest | agent 67 passed（OK skipped=1，ROS smoke opt-in）/ project 23 passed / root 90 passed（OK skipped=1），exit 0（root 为 `tests` 目录总数，三者不相加） |
+| Python unittest | agent 66 passed / 1 skipped（67 total，ROS smoke opt-in）/ project 23 passed / root 89 passed / 1 skipped（90 total），exit 0（root 为 `tests` 目录总数，三者不相加） |
 | `python3 -m py_compile` | 本次改动 4 个 py 通过，pyc 输出 /tmp，exit 0 |
 | `server.py --help` | exit 0 |
 | 默认全量 e2e | `node node_modules/@playwright/test/cli.js test --workers=1` exit 0；73 tests → 71 passed + 2 skipped + 0 failed（132s / 2.2m） |
@@ -51,21 +51,21 @@
 ## 5. 测试计数小结
 
 - 前端：全量 vitest 27 files / 156 tests passed；默认全量 e2e 73 tests / 71 passed + 2 skipped + 0 failed（132s / 2.2m）；隔离 perf 2 passed（full 685ms / placeholder 278.4ms，dragAvg 0.015/0.0125）。
-- Python：agent 67 passed（OK skipped=1，ROS smoke opt-in）/ project 23 / root discover 90 passed（OK skipped=1）；本次改动 4 个 py 通过 `py_compile`（pyc 输出 /tmp）；`server.py --help` 0。
+- Python：agent 66 passed / 1 skipped（67 total，ROS smoke opt-in）/ project 23 / root discover 89 passed / 1 skipped（90 total）；本次改动 4 个 py 通过 `py_compile`（pyc 输出 /tmp）；`server.py --help` 0。
 - M2 新增 e2e 覆盖：`m6-param-open` 2/2、`m6-param-write` 3/3、`m6-run` 3/3。
 - 历史 M1 数字（`p2-gate-final5`：vitest 17 files / 107 tests、e2e 67→65+2/0、agent 32/project 23/discover 55）保留在 M1 验收报告中，不覆盖、不作为本轮结果。
 
 ## 6. 安全 / 隔离边界与 ROSWORK 只读 smoke
 
 - YAML 写回只接受单键标量/单行数组；拒绝 alias、merge key、multiline、嵌套 map；target 必须匹配 `ParamSourceRef` + realpath 白名单；`expectedValue` 类型+值严格相等；失败原文件字节不变；备份+原子写沿用 M1 §4.7。
-- 所有真实写回测试只用 `tempfile.TemporaryDirectory()` 或临时副本；ROSWORK 只读；生产写回默认关闭、打开后仍需 UI 逐项确认；真执行默认 dry-run、`allowExecute` 守卫；进程注册表仅内存态；进程回收用进程组 + `/proc` starttime 防 PID 复用误杀。
+- 所有真实写回测试只用 `tempfile.TemporaryDirectory()` 或临时副本；ROSWORK 只读；生产写回受前端设置层 `allowProductionWrite`（默认 false，决定是否发送 `allowWrite=true`）与服务端 `allowWrite`/`dryRun` 双守卫约束，打开后仍需 UI 逐项确认；真执行默认 dry-run、`allowExecute` 守卫；进程注册表仅内存态；进程回收用进程组 + `/proc` starttime 防 PID 复用误杀。
 - ROSWORK 只读 smoke：`timeout 300 python3 scripts/roswork-smoke.py --root /home/ddyyxx/ROSWORK` exit 0；packages 68、launchFiles 26、parameterFiles 269、paramSources 9159、diagnostics 0、indexedFiles 363、scanSeconds 0.495；前后 19 个样本 mtime/size 不变，未写任何源文件。详见 [`docs/reviews/M6-phase2-m2-roswork-smoke.md`](M6-phase2-m2-roswork-smoke.md)。
 
 ## 7. 风险与未做项
 
 - 真执行默认 dry-run；未在 e2e 真跑 colcon/launch，真执行不进默认门禁。
 - 进程注册表仅内存态，agent 重启后不持久。
-- 生产写回默认关闭；打开后仍需 UI 逐项确认，不静默覆盖外部改动。
+- 生产写回受前端设置层 `allowProductionWrite`（默认 false，决定是否发送 `allowWrite=true`）与服务端 `allowWrite`/`dryRun` 双守卫约束；打开后仍需 UI 逐项确认，不静默覆盖外部改动。
 - watcher 为只读轮询（去抖 200–300ms（默认间隔 1000ms 时 250ms），复用 `POST /api/workspace/scan`），无 SSE/WebSocket；不读取写入来源，无 origin token 回声抑制，不声称已实现自写回抑制回声；外部改动先提示 diff，不静默回写。
 - M1/protocol 1 冻结不变、不新增 ErrorCode；M2 全部新语义由 protocol 2 附录承载。
 - 未内置通用代码编辑器；大批量编辑在用户 VSCode 中完成。

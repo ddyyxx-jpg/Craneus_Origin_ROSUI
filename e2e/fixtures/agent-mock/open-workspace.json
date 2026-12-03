@@ -1,0 +1,100 @@
+{
+  "ok": true,
+  "data": {
+    "workspaceId": "mock-nav2027_ws",
+    "root": "/home/ddyyxx/ROSWORK/nav2027_ws",
+    "snapshot": {
+      "workspaceId": "mock-nav2027_ws",
+      "root": "/home/ddyyxx/ROSWORK/nav2027_ws",
+      "packages": [
+        {
+          "name": "controller_server",
+          "path": "/home/ddyyxx/ROSWORK/nav2027_ws/src/controller_server",
+          "relativePath": "src/controller_server",
+          "buildType": "ament_cmake",
+          "version": "1.0.0",
+          "ignored": false,
+          "launchFiles": [],
+          "parameterFiles": [
+            {
+              "id": "mock-nav2027_ws-params",
+              "path": "/home/ddyyxx/ROSWORK/nav2027_ws/config/params.yaml",
+              "relativePath": "config/params.yaml",
+              "packageName": "controller_server",
+              "size": 512,
+              "modifiedAt": "2026-11-29T05:30:16Z",
+              "parseStatus": "ok",
+              "paramCount": 2,
+              "sourceIds": ["mock-nav2027_ws-gain", "mock-nav2027_ws-tolerance"]
+            }
+          ],
+          "diagnostics": []
+        }
+      ],
+      "launchFiles": [],
+      "parameterFiles": [
+        {
+          "id": "mock-nav2027_ws-params",
+          "path": "/home/ddyyxx/ROSWORK/nav2027_ws/config/params.yaml",
+          "relativePath": "config/params.yaml",
+          "packageName": "controller_server",
+          "size": 512,
+          "modifiedAt": "2026-11-29T05:30:16Z",
+          "parseStatus": "ok",
+          "paramCount": 2,
+          "sourceIds": ["mock-nav2027_ws-gain", "mock-nav2027_ws-tolerance"]
+        }
+      ],
+      "paramSources": [
+        {
+          "sourceId": "mock-nav2027_ws-gain",
+          "filePath": "/home/ddyyxx/ROSWORK/nav2027_ws/config/params.yaml",
+          "relativePath": "config/params.yaml",
+          "line": 4,
+          "column": 7,
+          "keyPath": "controller_server.ros__parameters.gain",
+          "group": "controller_server.ros__parameters",
+          "name": "gain",
+          "valueType": "double",
+          "value": 1.25,
+          "editableInVscode": true
+        },
+        {
+          "sourceId": "mock-nav2027_ws-tolerance",
+          "filePath": "/home/ddyyxx/ROSWORK/nav2027_ws/config/params.yaml",
+          "relativePath": "config/params.yaml",
+          "line": 7,
+          "column": 7,
+          "keyPath": "controller_server.ros__parameters.tolerance",
+          "group": "controller_server.ros__parameters",
+          "name": "tolerance",
+          "valueType": "double",
+          "value": 0.05,
+          "editableInVscode": true
+        }
+      ],
+      "diagnostics": [
+        {
+          "id": "mock-nav2027_ws-diag",
+          "rule": "param.duplicate-key",
+          "severity": "warning",
+          "message": "配置中可能存在重复参数键",
+          "file": "/home/ddyyxx/ROSWORK/nav2027_ws/config/params.yaml",
+          "line": 7,
+          "column": 7,
+          "hint": "请检查 config/params.yaml"
+        }
+      ],
+      "scannedAt": "2026-11-29T05:30:16Z"
+    },
+    "recent": [
+      {
+        "workspaceId": "mock-nav2027_ws",
+        "root": "/home/ddyyxx/ROSWORK/nav2027_ws",
+        "label": "nav2027_ws",
+        "lastOpenedAt": "2026-11-29T05:30:16Z"
+      }
+    ],
+    "sidecarPath": "/home/ddyyxx/.config/rosui/mock-nav2027_ws.rosui"
+  }
+}

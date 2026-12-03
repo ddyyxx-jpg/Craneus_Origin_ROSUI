@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "data": {
+    "workspaces": [
+      {
+        "workspaceId": "mock-nav2027_ws",
+        "root": "/home/ddyyxx/ROSWORK/nav2027_ws",
+        "label": "nav2027_ws",
+        "lastOpenedAt": "2026-11-29T05:30:16Z"
+      }
+    ],
+    "configPath": "/home/ddyyxx/.config/rosui/workspaces.json"
+  }
+}

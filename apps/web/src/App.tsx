@@ -10,7 +10,7 @@ import type { ParamBindingRef, ParamValue, RosStatus } from './ros';
 import { AppShell } from './ui/AppShell';
 import { BottomPanel } from './ui/BottomPanel';
 import { EditorTabs } from './ui/EditorTabs';
-import { Explorer, WORKSPACE_ROOTS } from './ui/Explorer';
+import { Explorer } from './ui/Explorer';
 import { StatusBar } from './ui/StatusBar';
 import { getSharedClient } from './ros';
 import { createControlAdapter } from './binding/controlAdapter';
@@ -34,9 +34,32 @@ import {
   type ClipboardData,
   type SnapshotState,
 } from './rete/history';
+import {
+  createWorkspaceController,
+  initialWorkspaceState,
+  workspaceReducer,
+  type WorkspaceController,
+} from './workspace/store';
+import { WORKSPACE_ROOTS } from './ui/Explorer';
+import { createAgentClient, type AgentTransport } from './services/agentClient';
+import { createMockAgentTransport, type MockAgentTransport } from './workspace/mockTransport';
+import { setParamNodeOpenVscode } from './paramNodes/injection';
 
 const AUTO_COMMIT_DELAY_MS = 80;
 const SCRIPT_COMMIT_EVENT = 'rosui:script-committed';
+
+function resolveInitialWorkspaceTransport(): AgentTransport {
+  // 显式 opt-in：宿主在页面加载前注入真实 transport（如 Playwright addInitScript）。
+  // 新注入点名为 __rosuiAgentTransport；旧 e2e 使用的 __rosuiWorkspaceTransport 保持兼容。
+  const globals = window as unknown as {
+    __rosuiAgentTransport?: AgentTransport;
+    __rosuiWorkspaceTransport?: AgentTransport;
+  };
+  const injected = globals.__rosuiAgentTransport ?? globals.__rosuiWorkspaceTransport;
+  if (injected) return injected;
+  // 默认/CI：永远使用内存 mock，绝不扫描真实 ROSWORK。App 本身不 fetch、不读取 token。
+  return createMockAgentTransport();
+}
 
 function snapshot(handle: EditorHandle | null): GraphIR | null {
   return handle ? toGraphIR(handle) : null;
@@ -86,7 +109,27 @@ export function App() {
   const [url, setUrl] = useState('ws://127.0.0.1:9090');
   const [selectedPort, setSelectedPort] = useState<SelectedPort | null>(null);
   const [localToast, setLocalToast] = useState('');
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState(WORKSPACE_ROOTS[0]?.id ?? 'nav2027_ws');
+  const [workspaceState, setWorkspaceState] = useState(() => initialWorkspaceState(WORKSPACE_ROOTS));
+  const workspaceStateRef = useRef(workspaceState);
+  workspaceStateRef.current = workspaceState;
+  const dispatchWorkspace = (action: Parameters<typeof workspaceReducer>[1]): void => {
+    setWorkspaceState((previous) => workspaceReducer(previous, action));
+  };
+  const workspaceControllerRef = useRef<WorkspaceController | null>(null);
+  if (!workspaceControllerRef.current) {
+    const transport = resolveInitialWorkspaceTransport();
+    if (import.meta.env.DEV) {
+      (window as unknown as { __rosuiWorkspaceCalls: unknown }).__rosuiWorkspaceCalls =
+        (transport as Partial<MockAgentTransport>).calls ?? [];
+    }
+    workspaceControllerRef.current = createWorkspaceController(
+      initialWorkspaceState(WORKSPACE_ROOTS),
+      dispatchWorkspace,
+      createAgentClient(transport),
+      () => workspaceStateRef.current,
+    );
+  }
+  const workspaceController = workspaceControllerRef.current;
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // T-032：历史/剪贴板放在 ref 里，状态变化不触发画布 effect 重建。
@@ -320,6 +363,33 @@ export function App() {
   ]);
 
   useEffect(() => {
+    const dispose = setParamNodeOpenVscode((request) => {
+      const call = workspaceController.client.openInVscode({
+        path: request.path,
+        line: request.line,
+        column: request.column,
+      });
+      void call
+        .then((envelope) => {
+          if (!envelope.ok) pushToast({ kind: 'validate', reason: envelope.error.message });
+        })
+        .catch((error: unknown) => {
+          pushToast({
+            kind: 'validate',
+            reason: `打开 VSCode 失败：${error instanceof Error ? error.message : String(error)}`,
+          });
+        });
+    });
+    return dispose;
+  }, [workspaceController.client, pushToast]);
+
+  useEffect(() => {
+    void workspaceController.loadRecent();
+    void workspaceController.loadActiveRoot();
+    return () => workspaceController.dispose();
+  }, [workspaceController, workspaceState.activeId]);
+
+  useEffect(() => {
     const onScriptCommitted = (event: Event): void => {
       if (event instanceof CustomEvent && typeof event.detail === 'string') {
         // Script 代码不在控件 onChange 上：用节点 id 精确定位并串行化当前值。
@@ -340,7 +410,7 @@ export function App() {
   const statusClass = `ros-status ros-status--${binding.status}`;
   const connected = binding.status === 'connected';
   const activeWorkspace =
-    WORKSPACE_ROOTS.find((root) => root.id === activeWorkspaceId) ?? WORKSPACE_ROOTS[0];
+    WORKSPACE_ROOTS.find((root) => root.id === workspaceState.activeId) ?? WORKSPACE_ROOTS[0];
 
   const { bind, unbind } = binding;
   /** 动态新增的节点也要注册进绑定层，否则参数浏览器能「绑定成功」但实际没有订阅。 */
@@ -944,9 +1014,11 @@ export function App() {
       topBar={toolbar}
       explorer={
         <Explorer
+          state={workspaceState}
           roots={WORKSPACE_ROOTS}
-          activeId={activeWorkspaceId}
-          onSelect={setActiveWorkspaceId}
+          activeId={workspaceState.activeId}
+          onSelect={(id) => workspaceController.selectRoot(id)}
+          onOpenSource={(source) => void workspaceController.openSource(source)}
         />
       }
       editor={
@@ -972,12 +1044,13 @@ export function App() {
           {irPanel}
         </>
       }
-      bottom={<BottomPanel />}
+      bottom={<BottomPanel diagnostics={workspaceState.diagnostics} notice={workspaceState.notice} />}
       status={
         <StatusBar
           rosStatus={STATUS_TEXT[binding.status]}
           canvasStatus={ready ? '就绪' : message}
           workspace={activeWorkspace?.label ?? '—'}
+          workspaceDetail={workspaceState.snapshot?.workspaceId}
           nodeCount={graphCounts.nodes}
           edgeCount={graphCounts.edges}
         />

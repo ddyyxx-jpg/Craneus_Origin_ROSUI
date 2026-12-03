@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "data": {
+    "protocol": 1,
+    "mode": "m1",
+    "version": "mock-1",
+    "allowedRoots": [
+      "/home/ddyyxx/ROSWORK/nav2027_ws",
+      "/home/ddyyxx/ROSWORK/adaptive_lio_ws",
+      "/home/ddyyxx/ROSWORK/craneus_pcd2pgm_advanced"
+    ],
+    "dryRunOnly": true
+  }
+}

@@ -52,9 +52,17 @@ const ROS_ENV = {
   ROS_LOG_DIR: '/tmp/roslog',
 };
 
+/**
+ * rosapi 随 rosbridge launch 装在 vendor/prefix；ros2 CLI 解析/反序列化
+ * rosapi_msgs 以及启动 rosapi_node 都需要该前缀的 AMENT/PYTHON/LD 路径。
+ * 所有 ros2 CLI 共用这套 setup，避免 probe 与业务断言看到不同的包集合。
+ */
+const ROS_PREFIX = path.join(ROOT, 'vendor/prefix/opt/ros/jazzy');
+const ROS_CLI_SETUP = `set +u; source /opt/ros/jazzy/setup.bash; export AMENT_PREFIX_PATH="${ROS_PREFIX}:\${AMENT_PREFIX_PATH:-}"; export PYTHONPATH="${ROS_PREFIX}/lib/python3.12/site-packages:\${PYTHONPATH:-}"; export LD_LIBRARY_PATH="${ROS_PREFIX}/lib:\${LD_LIBRARY_PATH:-}"; set -u;`;
+
 /** 跑一条 ros2 CLI，返回 stdout（用于断言节点侧真实值）。 */
 export function ros2(args: string): string {
-  const result = spawnSync('bash', ['-lc', `set +u; source /opt/ros/jazzy/setup.bash; ${args}`], {
+  const result = spawnSync('bash', ['-lc', `${ROS_CLI_SETUP} ${args}`], {
     env: ROS_ENV,
     encoding: 'utf8',
     timeout: 20_000,
@@ -122,7 +130,12 @@ export async function startDemoStack(): Promise<() => void> {
    */
   const hasRosapi = (): boolean => {
     try {
-      return ros2('timeout 5 ros2 service list').includes('/rosapi/get_param_names');
+      const response = ros2(
+        'timeout 5 ros2 service call /rosapi/get_param_names rosapi_msgs/srv/GetParamNames "{}" 2>&1',
+      );
+      // rosapi 未真正服务时 CLI 可能仍以 0 退出（如只打印等待/错误文本），所以必须核对响应 envelope。
+      // 空数组 names=[] 也说明服务可调用、算就绪；未就绪时只会打印 waiting/错误文本，不会匹配。
+      return /GetParamNames_Response\(names=\[[\s\S]*?\]/.test(response);
     } catch {
       return false;
     }
@@ -132,7 +145,7 @@ export async function startDemoStack(): Promise<() => void> {
     if (rosapiGroup) return;
     const proc = spawn(
       'bash',
-      ['-lc', 'set +u; source /opt/ros/jazzy/setup.bash; exec ros2 run rosapi rosapi_node'],
+      ['-lc', `${ROS_CLI_SETUP} exec ros2 run rosapi rosapi_node`],
       {
         cwd: ROOT,
         env: ROS_ENV,
@@ -146,7 +159,7 @@ export async function startDemoStack(): Promise<() => void> {
 
   const ensureRosapi = async (): Promise<void> => {
     try {
-      await waitFor(hasRosapi, 10_000);
+      await waitFor(hasRosapi, 20_000);
       return;
     } catch {
       // 外部 9090 只有 rosbridge、没有 rosapi：补起一个 rosapi 节点。

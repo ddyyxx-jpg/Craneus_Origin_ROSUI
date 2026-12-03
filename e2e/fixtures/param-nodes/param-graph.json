@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "pv-open",
+      "type": "ParamValue",
+      "position": { "x": 120, "y": 80 },
+      "params": {
+        "source": {
+          "node": "pv-open",
+          "param": "source",
+          "valueType": "string",
+          "mode": "static",
+          "widget": "json",
+          "value": "{\"version\":1,\"source\":{\"sourceId\":\"s1\",\"filePath\":\"/workspace/config/params.yaml\",\"relativePath\":\"config/params.yaml\",\"line\":12,\"column\":3,\"keyPath\":\"nav.max_speed\",\"group\":\"nav\",\"name\":\"max_speed\",\"valueType\":\"double\",\"value\":1.2,\"editableInVscode\":true},\"currentValue\":1.2}"
+        }
+      }
+    },
+    {
+      "id": "pg-open",
+      "type": "ParamGroup",
+      "position": { "x": 460, "y": 80 },
+      "params": {
+        "group": {
+          "node": "pg-open",
+          "param": "group",
+          "valueType": "string",
+          "mode": "static",
+          "widget": "json",
+          "value": "{\"version\":1,\"group\":\"nav\",\"sources\":[{\"sourceId\":\"s1\",\"filePath\":\"/workspace/config/params.yaml\",\"relativePath\":\"config/params.yaml\",\"line\":12,\"column\":3,\"keyPath\":\"nav.max_speed\",\"group\":\"nav\",\"name\":\"max_speed\",\"valueType\":\"double\",\"value\":1.2},{\"sourceId\":\"s2\",\"filePath\":\"/workspace/config/params.yaml\",\"relativePath\":\"config/params.yaml\",\"line\":18,\"column\":5,\"keyPath\":\"nav.enabled\",\"group\":\"nav\",\"name\":\"enabled\",\"valueType\":\"boolean\",\"value\":true}]}"
+        }
+      }
+    }
+  ],
+  "edges": []
+}

@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "data": {
+    "path": "/home/ddyyxx/ROSWORK/nav2027_ws/config/params.yaml",
+    "line": 4,
+    "column": 7,
+    "dryRun": true,
+    "command": ["code", "-g", "/home/ddyyxx/ROSWORK/nav2027_ws/config/params.yaml:4:7"],
+    "displayCommand": "code -g /home/ddyyxx/ROSWORK/nav2027_ws/config/params.yaml:4:7",
+    "opened": false
+  }
+}

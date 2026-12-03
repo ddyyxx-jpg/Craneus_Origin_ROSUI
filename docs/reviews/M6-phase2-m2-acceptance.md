@@ -2,7 +2,7 @@
 
 - 日期：2026-12-03（Asia/Shanghai）
 - 基线：`main@edc1c32`（`edc1c32eb21e9876623f4173b839ea7c5c36f45b`；PR #8 已用普通 merge 合并，state=`MERGED`，mergedAt=`2026-12-03T01:25:09Z`，mergeCommit=`edc1c32`，远端 main=head=`edc1c32`）+ 分支 `feat/m6-phase2-m2-full`
-- 状态：S1–S6 全量完成并通过 review 修复，`m2-gate4`（2026-12-03 12:25 CST，12 项串行 exit 0）组合通过；**M2 PR #9 已创建并已推送 review 修复（初始 head `d9bbe7b`；最终 head 以 PR `headRefOid` 为准），交用户审，不 merge**。`m2-gate3`（2026-12-03 10:21 CST）为历史基线。
+- 状态：S1–S6 全量完成并通过 review 修复，`m2-gate6`（2026-12-03 12:59 CST，12 项串行 exit 0）组合通过；**M2 PR #9 已创建并推送 review 修复（初始 head `d9bbe7b`；后续收尾提交的最终 head 以 PR `headRefOid` 为准），交用户审，不 merge**。`m2-gate4`（2026-12-03 12:25 CST）与 `m2-gate3`（2026-12-03 10:21 CST）为历史基线。
 - 关联：[`docs/M6-phase2-m2-plan.md`](../M6-phase2-m2-plan.md)、[`docs/M6-phase2-protocol2.md`](../M6-phase2-protocol2.md)（M2 / protocol 2 正式附录）、[`docs/M6-phase2-contract.md`](../M6-phase2-contract.md)（M1/protocol 1 冻结不变）、[`docs/reviews/M6-phase2-m2-roswork-smoke.md`](M6-phase2-m2-roswork-smoke.md)、[`docs/reviews/M6-phase2-m1-acceptance.md`](M6-phase2-m1-acceptance.md)（M1 历史交付）。
 
 ## 1. 范围与非范围
@@ -18,7 +18,7 @@
 | S1 写回核心 | YAML 单键定位、preview/rewrite、备份+原子写 | `services/rosui-agent/param_write/{__init__.py,yaml_rewrite.py}`、`services/rosui-agent/tests/agent/test_yaml_rewrite.py` |
 | S2 写回 API | `POST /api/param/write/preview`、`POST /api/param/write`；路由注册 | `services/rosui-agent/api/param_write_routes.py`、`services/rosui-agent/tests/agent/test_param_write_routes.py`、`services/rosui-agent/server.py`；附录 `docs/M6-phase2-protocol2.md` |
 | S3 前端写回/设置 | diff 预览、逐项确认、可编辑新值、VSCode 打开、设置面板、M2 client | `apps/web/src/paramWrite/**`（`model.ts`、`ParamWriteDialog.tsx`、`interaction.test.ts` 等）、`apps/web/src/settings/**`（`store.ts`、`SettingsPanel.tsx`）、`apps/web/src/services/m2Client.ts`、`apps/web/src/services/agentClient.ts`、`apps/web/src/paramNodes/**`、`apps/web/src/workspace/store.ts`、`e2e/m6-param-write.spec.ts` |
-| S4 watcher | 复用 `POST /api/workspace/scan` 只读轮询、去抖 250ms、无 SSE | `apps/web/src/workspace/useParamWatcher.ts` 与 `useParamWatcher.test.ts` |
+| S4 watcher | 复用 `POST /api/workspace/scan` 只读轮询、去抖 200–300ms（默认间隔 1000ms 时 250ms）、无 SSE | `apps/web/src/workspace/useParamWatcher.ts` 与 `useParamWatcher.test.ts` |
 | S5 执行链 | 固定模板 plan/start/stop/processes、`allowExecute` 守卫、PGID + starttime 回收 | `services/rosui-agent/execution/{__init__.py,templates.py,process.py}`、`services/rosui-agent/api/execution_routes.py`、`services/rosui-agent/tests/agent/test_execution_routes.py`、`apps/web/src/execution/**`（`model.ts`、`RunPanel.tsx`、`RunPanel.test.tsx`）、`apps/web/src/services/m2Client.ts`、`e2e/m6-run.spec.ts` |
 | S6 只读 smoke | 真实 ROSWORK 只读扫描与报告 | `scripts/roswork-smoke.py`、`docs/reviews/M6-phase2-m2-roswork-smoke.md` |
 
@@ -29,29 +29,29 @@
 - M1/protocol 1 冻结不变：health `protocol:1/mode:'m1'`；既有 envelope/ErrorCode/DTO/token/loopback 8787/白名单 realpath/备份命名与原子写语义不变；不新增 `TIMEOUT`/`UNAVAILABLE` 或任何 ErrorCode。
 - 设置载体为前端 localStorage key `rosui.m2.settings.v1`：默认 `allowProductionWrite=false`、`vscodeDryRun=true`、`watcherEnabled=false`、`watcherIntervalMs=1000`（clamp 300–5000）、`executionDryRun=true`；不进 GraphIR、不改 protocol 1 DTO。
 
-## 4. 门禁表（`m2-gate4`，2026-12-03 12:25 CST，12 项串行 exit 0）
+## 4. 门禁表（`m2-gate6`，2026-12-03 12:59 CST，12 项串行 exit 0）
 
-> 历史基线 `m2-gate3`（2026-12-03 10:21 CST，12 项串行 exit 0）：build 1.13s、vitest 27 files / 147 tests、Python agent 59 / project 23 / root 82、py_compile 全部新增/改动 py（39 个）、e2e 2.1m、perf full 671.9ms / placeholder 280.3ms（dragAvg 0.015/0.0125）；仅作历史留存，不作当前权威。
+> 历史基线 `m2-gate4`（2026-12-03 12:25 CST，12 项串行 exit 0）：build 1.09s、vitest 27 files / 150 tests、Python agent 65 / project 23 / root 88、py_compile 6 个本次改动 py、e2e 2.2m、perf full 667.9ms / placeholder 270.7ms（dragAvg 0.0125/0.0125）；`m2-gate3`（2026-12-03 10:21 CST，12 项串行 exit 0）：build 1.13s、vitest 27 files / 147 tests、Python agent 59 / project 23 / root 82、e2e 2.1m、perf full 671.9ms / placeholder 280.3ms（dragAvg 0.015/0.0125）；均仅作历史留存，不作当前权威。
 
 | 项目 | 结果 |
 |---|---|
-| `corepack pnpm build` | exit 0；Vite 229 modules，1.09s |
+| `corepack pnpm build` | exit 0；Vite 229 modules，1.11s |
 | `corepack pnpm check` | exit 0；IR 5/5 |
-| 全量 vitest | exit 0；27 files / 150 tests passed |
+| 全量 vitest | exit 0；27 files / 154 tests passed |
 | Python unittest | agent 65 / project 23 / root 88 passed，exit 0（root 为 `tests` 目录总数，三者不相加） |
-| `python3 -m py_compile` | 6 个本次改动 py（总新增/改动 py 39 个），exit 0 |
+| `python3 -m py_compile` | 本次相对 main 的新增/改动 13 个 py 全部通过，pyc 输出 /tmp，exit 0 |
 | `server.py --help` | exit 0 |
-| 默认全量 e2e | `node node_modules/@playwright/test/cli.js test --workers=1` exit 0；73 tests → 71 passed + 2 skipped + 0 failed，2.2m |
+| 默认全量 e2e | `node node_modules/@playwright/test/cli.js test --workers=1` exit 0；73 tests → 71 passed + 2 skipped + 0 failed，2.1m |
 | M2 spec | `m6-param-open` 2/2、`m6-param-write` 3/3、`m6-run` 3/3 |
-| 隔离 perf e2e | `ROSUI_PERF=1 node node_modules/@playwright/test/cli.js test e2e/perf.spec.ts --workers=1` exit 0；2 passed；full firstFrame 667.9ms / placeholder 270.7ms，dragAvg 0.0125/0.0125，200 节点 / 149 连线 |
+| 隔离 perf e2e | `ROSUI_PERF=1 node node_modules/@playwright/test/cli.js test e2e/perf.spec.ts --workers=1` exit 0；2 passed；full firstFrame 687.6ms / placeholder 277.1ms，dragAvg 0.0125/0.0125，200 节点 / 149 连线 |
 | `git diff --check` | exit 0 |
 | 端口/进程终态 | 5180/9090/8787 无监听、无残留进程 |
 | ROSWORK 只读 smoke | exit 0；计数与只读证据见 §6 |
 
 ## 5. 测试计数小结
 
-- 前端：全量 vitest 27 files / 150 tests passed；默认全量 e2e 73 tests / 71 passed + 2 skipped + 0 failed；隔离 perf 2 passed。
-- Python：agent 65 / project 23 / root discover 88 passed；6 个本次改动 py（总新增/改动 py 39 个）通过 `py_compile`；`server.py --help` 0。
+- 前端：全量 vitest 27 files / 154 tests passed；默认全量 e2e 73 tests / 71 passed + 2 skipped + 0 failed（2.1m）；隔离 perf 2 passed（full 687.6ms / placeholder 277.1ms，dragAvg 0.0125/0.0125）。
+- Python：agent 65 / project 23 / root discover 88 passed；本次相对 main 的新增/改动 13 个 py 全部通过 `py_compile`（pyc 输出 /tmp）；`server.py --help` 0。
 - M2 新增 e2e 覆盖：`m6-param-open` 2/2、`m6-param-write` 3/3、`m6-run` 3/3。
 - 历史 M1 数字（`p2-gate-final5`：vitest 17 files / 107 tests、e2e 67→65+2/0、agent 32/project 23/discover 55）保留在 M1 验收报告中，不覆盖、不作为本轮结果。
 
@@ -66,11 +66,11 @@
 - 真执行默认 dry-run；未在 e2e 真跑 colcon/launch，真执行不进默认门禁。
 - 进程注册表仅内存态，agent 重启后不持久。
 - 生产写回默认关闭；打开后仍需 UI 逐项确认，不静默覆盖外部改动。
-- watcher 为只读轮询（去抖 250ms，复用 `POST /api/workspace/scan`），无 SSE/WebSocket；不读取写入来源，无 origin token 回声抑制，不声称已实现自写回抑制回声；外部改动先提示 diff，不静默回写。
+- watcher 为只读轮询（去抖 200–300ms（默认间隔 1000ms 时 250ms），复用 `POST /api/workspace/scan`），无 SSE/WebSocket；不读取写入来源，无 origin token 回声抑制，不声称已实现自写回抑制回声；外部改动先提示 diff，不静默回写。
 - M1/protocol 1 冻结不变、不新增 ErrorCode；M2 全部新语义由 protocol 2 附录承载。
 - 未内置通用代码编辑器；大批量编辑在用户 VSCode 中完成。
-- **PR #9 review 修复项（本轮已落地，非未做项）**：YAML 写回保留 CRLF 行尾（`\r\n`，混合行尾拒绝 `BAD_REQUEST`）、原子写保留原文件 mode（如 640→640）、未知 YAML tag 统一映射 `BAD_REQUEST`、integer 精度校验（int 字段拒绝 float/类型不符，写回后可 `safe_load` 单文档）；watcher 拆分轮询/防抖双 timer 且首次变化后轮询不中断；RunPanel 定时 `listProcesses` 识别自然退出并从 running 转 idle；`expectedValue` 改用 YAML 索引值（`source.value`）而非运行时值；执行链子进程 env 改为白名单 + plan env、模板命令用 `shutil.which` 解析绝对路径、ProcessRegistry 增加并发上限（8）与重复 start 防护。上述修复已纳入 `m2-gate4`。
+- **PR #9 review 修复项（本轮已落地，非未做项）**：YAML 写回保留 CRLF 行尾（`\r\n`，混合行尾拒绝 `BAD_REQUEST`）、原子写保留原文件 mode（如 640→640）、未知 YAML tag 统一映射 `BAD_REQUEST`、integer 精度校验（int 字段拒绝 float/类型不符，写回后可 `safe_load` 单文档）；watcher 拆分轮询/防抖双 timer 且首次变化后轮询不中断；RunPanel 定时 `listProcesses` 识别自然退出并从 running 转 idle；`expectedValue` 改用 YAML 索引值（`source.value`）而非运行时值；执行链子进程 env 改为白名单 + plan env、模板命令用 `shutil.which` 解析绝对路径、ProcessRegistry 增加并发上限（8）与重复 start 防护。上述修复已纳入历史基线 `m2-gate4`，并经 `m2-gate6` 复核。
 
 ## 8. 发布方式
 
-S1–S6 合成**单个 M2 PR #9** 已创建并已推送 review 修复（初始 head `d9bbe7b`；最终 head 以 PR `headRefOid` 为准），交用户审，**不 merge**；review 修复已按用户授权推送，后续变更未经当前对话明确授权不再 push。
+S1–S6 合成**单个 M2 PR #9** 已创建并推送 review 修复（初始 head `d9bbe7b`；后续收尾提交的最终 head 以 PR `headRefOid` 为准），交用户审，**不 merge**；review 修复已按用户授权推送，后续变更未经当前对话明确授权不再 push。

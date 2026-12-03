@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
 import type { ApiEnvelope, ErrorCode } from '../services/agentClient';
+import type { StopExecutionData } from '../services/m2Client';
 import type { M2Settings } from '../settings';
 import {
   RUN_TEMPLATES,
@@ -30,6 +31,17 @@ export interface RunPanelProps {
 
 function errorState(message: string, code: ErrorCode | null, phase: RunPhase = 'error'): Partial<RunSnapshot> {
   return { phase, error: message, errorCode: code };
+}
+
+export function stopFailureState(envelope: ApiEnvelope<StopExecutionData>): Partial<RunSnapshot> | null {
+  if (!envelope.ok) {
+    const { message, code } = describeEnvelopeError(envelope, 'Failed to stop process');
+    return errorState(message, code, 'running');
+  }
+  if (envelope.data.stopped === false) {
+    return errorState('进程仍在运行或 PID 身份不匹配，未停止', 'BAD_REQUEST', 'running');
+  }
+  return null;
 }
 
 export function RunPanel(props: RunPanelProps) {
@@ -168,11 +180,12 @@ export function RunPanel(props: RunPanelProps) {
     setSnapshot((current) => ({ ...current, phase: 'stopping', error: null, errorCode: null }));
     try {
       const envelope = await client.stopExecution({ processId: process.processId });
-      if (!envelope.ok) {
-        const { message, code } = describeEnvelopeError(envelope, 'Failed to stop process');
-        setSnapshot((current) => ({ ...current, ...errorState(message, code) }));
+      const failed = stopFailureState(envelope);
+      if (failed) {
+        setSnapshot((current) => ({ ...current, ...failed }));
         return;
       }
+      if (!envelope.ok) return;
       setSnapshot((current) => ({
         ...current,
         phase: 'idle',
@@ -186,7 +199,7 @@ export function RunPanel(props: RunPanelProps) {
     } catch (error) {
       setSnapshot((current) => ({
         ...current,
-        ...errorState(`Stop failed: ${String(error)}`, null),
+        ...errorState(`Stop failed: ${String(error)}`, null, 'running'),
       }));
     }
   }

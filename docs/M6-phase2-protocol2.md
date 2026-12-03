@@ -109,7 +109,7 @@
 
 - 真实写回测试一律在 `tempfile.TemporaryDirectory()` 或临时副本中执行；**禁止写 `/home/ddyyxx/ROSWORK` 任何源文件 / build / install / log**；ROSWORK smoke 只读。
 - 默认门禁只用 mock agent / fixture 验证新路由 envelope、守卫与 `protocol: 2`，不触真实文件；既有 M1 测试基线、旧 testid、初始画布断言不降低。
-- 本轮 `m2-gate4`（2026-12-03 12:25 CST，12 项串行 exit 0）已跑默认全量 e2e 73 tests → 71 passed + 2 skipped + 0 failed（2.2m）与隔离 perf 2 passed（full 667.9ms / placeholder 270.7ms，dragAvg 0.0125/0.0125）；`git diff --check` exit 0。`m2-gate3`（2026-12-03 10:21 CST）为历史基线。测试隔离边界不变：真实写回只用 tempfile/临时副本，ROSWORK 只读，默认门禁不触真实文件。
+- 本轮 `m2-gate6`（2026-12-03 12:59 CST，12 项串行 exit 0）已跑默认全量 e2e 73 tests → 71 passed + 2 skipped + 0 failed（2.1m）与隔离 perf 2 passed（full 687.6ms / placeholder 277.1ms，dragAvg 0.0125/0.0125）；`git diff --check` exit 0。`m2-gate4`（2026-12-03 12:25 CST）与 `m2-gate3`（2026-12-03 10:21 CST）为历史基线。测试隔离边界不变：真实写回只用 tempfile/临时副本，ROSWORK 只读，默认门禁不触真实文件。
 
 ## 8. 非范围与变更控制
 

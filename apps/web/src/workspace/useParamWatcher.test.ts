@@ -73,19 +73,24 @@ function scanEnvelope(value: number): ApiEnvelope<ScanResult> {
 interface FakeClient {
   client: ScanClient;
   readonly calls: number;
+  readonly signals: (AbortSignal | undefined)[];
 }
 
-function fakeClient(values: (number | null)[]): FakeClient {
+function fakeClient(values: (number | null | 'pending')[]): FakeClient {
   const queue = [...values];
   let calls = 0;
+  const signals: (AbortSignal | undefined)[] = [];
   return {
     get calls() {
       return calls;
     },
+    signals,
     client: {
-      scanWorkspace: () => {
+      scanWorkspace: (req) => {
         const value = queue.shift() ?? null;
         calls += 1;
+        signals.push(req.signal);
+        if (value === 'pending') return new Promise(() => undefined);
         return Promise.resolve(value === null ? scanEnvelope(0) : scanEnvelope(value));
       },
     },
@@ -105,6 +110,7 @@ describe('useParamWatcher', () => {
     activeHarness?.stop();
     activeHarness = null;
     vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('debounces changed paramSources signatures by 250ms and ignores unchanged scans', async () => {
@@ -226,6 +232,52 @@ describe('useParamWatcher', () => {
     await vi.advanceTimersByTimeAsync(299);
     expect(fake.calls).toBe(1);
     await vi.advanceTimersByTimeAsync(1);
+    expect(fake.calls).toBe(2);
+  });
+
+  it('aborts the in-flight scan when the watcher is cleaned up', async () => {
+    vi.useFakeTimers();
+    const fake = fakeClient(['pending']);
+    useParamWatcher({
+      enabled: true,
+      intervalMs: 1000,
+      root: '/tmp/ws',
+      workspaceId: 'ws-1',
+      client: fake.client,
+      onSnapshot: vi.fn(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const signal = fake.signals[0];
+    expect(signal?.aborted).toBe(false);
+
+    activeHarness?.stop();
+    activeHarness = null;
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('skips scans while the document is hidden but keeps polling', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('document', { visibilityState: 'visible' });
+    const fake = fakeClient([1, 2, 3]);
+    useParamWatcher({
+      enabled: true,
+      intervalMs: 1000,
+      root: '/tmp/ws',
+      workspaceId: 'ws-1',
+      client: fake.client,
+      onSnapshot: vi.fn(),
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.calls).toBe(1);
+
+    vi.stubGlobal('document', { visibilityState: 'hidden' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fake.calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fake.calls).toBe(1);
+
+    vi.stubGlobal('document', { visibilityState: 'visible' });
+    await vi.advanceTimersByTimeAsync(1000);
     expect(fake.calls).toBe(2);
   });
 

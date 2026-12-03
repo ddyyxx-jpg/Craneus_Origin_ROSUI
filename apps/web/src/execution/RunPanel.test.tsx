@@ -18,7 +18,7 @@ import {
   RUN_VISUALIZERS,
   startedView,
 } from './model';
-import { RunPanel } from './RunPanel';
+import { RunPanel, stopFailureState } from './RunPanel';
 
 const root = '/home/ddyyxx/ros2_ws';
 const liveSettings: M2Settings = { ...DEFAULT_M2_SETTINGS, executionDryRun: false };
@@ -110,6 +110,30 @@ describe('RunPanel', () => {
   it('exposes the frozen visualizer choices in the model', () => {
     expect(RUN_TEMPLATES).toHaveLength(4);
     expect(RUN_VISUALIZERS.map((item) => item.id)).toEqual(['rviz', 'gazebo']);
+  });
+
+  it('keeps a running process and reports an error when stop returns stopped=false', () => {
+    const current = {
+      ...INITIAL_RUN_SNAPSHOT,
+      phase: 'running' as const,
+      process: startedView(startedData),
+    };
+    const state = stopFailureState({
+      ok: true,
+      data: { protocol: 2, processId: 'p-1', stopped: false, exitCode: -1 },
+    } satisfies ApiEnvelope<StopExecutionData>);
+
+    expect(state).toEqual({
+      phase: 'running',
+      error: '进程仍在运行或 PID 身份不匹配，未停止',
+      errorCode: 'BAD_REQUEST',
+    });
+    expect({ ...current, ...state }.phase).toBe('running');
+    expect({ ...current, ...state }.process).toEqual(startedView(startedData));
+    expect(stopFailureState({
+      ok: true,
+      data: { protocol: 2, processId: 'p-1', stopped: true, exitCode: 0 },
+    })).toBeNull();
   });
 
   it('returns to idle and records exitCode when the polled process is no longer running', () => {

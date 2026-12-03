@@ -39,6 +39,7 @@ export function useParamWatcher(options: UseParamWatcherOptions): void {
     const debounceMs = Math.min(Math.max(Math.floor(intervalMs / 4), 200), 300);
     let disposed = false;
     let inFlight = false;
+    let scanController: AbortController | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let signature: string | null = null;
@@ -50,12 +51,17 @@ export function useParamWatcher(options: UseParamWatcherOptions): void {
 
     const scan = async (): Promise<void> => {
       if (disposed || inFlight) return;
+      // 页面隐藏时跳过本轮扫描；下一轮仍由 schedule 的 timer 正常触发。
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       inFlight = true;
       const current = optionsRef.current;
+      const controller = new AbortController();
+      scanController = controller;
       try {
         const envelope = await current.client.scanWorkspace({
           root: current.root,
           workspaceId: current.workspaceId,
+          signal: controller.signal,
         });
         if (disposed || !envelope.ok) return;
         const next = envelope.data.snapshot;
@@ -75,6 +81,7 @@ export function useParamWatcher(options: UseParamWatcherOptions): void {
         // Polling failures are transient; keep the previous signature and retry.
       } finally {
         inFlight = false;
+        if (scanController === controller) scanController = null;
       }
     };
 
@@ -92,6 +99,8 @@ export function useParamWatcher(options: UseParamWatcherOptions): void {
       disposed = true;
       if (pollTimer !== null) clearTimeout(pollTimer);
       clearDebounce();
+      scanController?.abort();
+      scanController = null;
     };
   }, [options.enabled, options.intervalMs, options.root, options.workspaceId, options.client, options.onSnapshot]);
 }

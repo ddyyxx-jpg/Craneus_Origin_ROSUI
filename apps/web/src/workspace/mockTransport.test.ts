@@ -43,7 +43,8 @@ describe('mockTransport M2 routes', () => {
       expectedValue: source.value,
       newValue: { nested: 2.5 },
     });
-    expect(badType.ok).toBe(true);
+    expect(badType.ok).toBe(false);
+    if (!badType.ok) expect(badType.error.code).toBe('BAD_REQUEST');
 
     const dryWrite = await m2.writeParam({
       sourceId: source.sourceId,
@@ -145,6 +146,52 @@ describe('mockTransport M2 routes', () => {
 
     const repeatStop = await m2.stopExecution({ processId });
     expect(repeatStop.ok && repeatStop.data.stopped).toBe(false);
+  });
+
+  it('deep-compares array expectedValue and rejects nested object newValue', async () => {
+    const transport = createMockAgentTransport();
+    const agent = createAgentClient(transport);
+    const m2 = createM2Client(transport);
+    const opened = await agent.openWorkspace({ root: '/home/ddyyxx/ROSWORK/craneus_pcd2pgm_advanced' });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const source = opened.data.snapshot.paramSources.find((item) => item.valueType === 'string_array');
+    if (!source) throw new Error('missing array mock source');
+    const successfulRequest = {
+      sourceId: source.sourceId,
+      filePath: source.filePath,
+      keyPath: source.keyPath,
+      expectedValue: ['1.25', 'gain'],
+      newValue: ['2.5', 'tolerance'],
+    };
+    const arrayPreview = await transport.request('POST', '/api/param/write/preview', successfulRequest);
+    expect(arrayPreview.ok).toBe(true);
+    const arrayWrite = await transport.request('POST', '/api/param/write', {
+      ...successfulRequest,
+      dryRun: false,
+      allowWrite: true,
+    });
+    expect(arrayWrite.ok).toBe(true);
+
+    const wrongArray = await m2.previewParamWrite({
+      ...successfulRequest,
+      expectedValue: ['gain', '1.25'],
+    });
+    expect(wrongArray.ok).toBe(false);
+    if (!wrongArray.ok) expect(wrongArray.error.code).toBe('BAD_REQUEST');
+
+    const nestedObject = await m2.previewParamWrite({
+      ...successfulRequest,
+      newValue: { nested: { value: 2.5 } },
+    });
+    expect(nestedObject.ok).toBe(false);
+    if (!nestedObject.ok) expect(nestedObject.error.code).toBe('BAD_REQUEST');
+
+    const nestedArray = await m2.previewParamWrite({
+      ...successfulRequest,
+      newValue: [[2.5]],
+    });
+    expect(nestedArray.ok).toBe(false);
+    if (!nestedArray.ok) expect(nestedArray.error.code).toBe('BAD_REQUEST');
   });
 
   it('applies a one-shot forced error from window.__rosuiM2NextError', async () => {

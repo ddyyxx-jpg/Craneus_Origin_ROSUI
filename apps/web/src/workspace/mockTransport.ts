@@ -31,6 +31,8 @@ const SCANNED_AT = '2026-11-29T05:30:16Z';
 
 function snapshotFor(root: string, workspaceId: string): WorkspaceSnapshot {
   const isNav = root === MOCK_ROOTS[0].path;
+  // 数组 fixture 仅挂在第三个工作区，避免改变前两个工作区既有的 paramSources 数量契约。
+  const hasArraySource = root === MOCK_ROOTS[2].path;
   const paramFile = {
     id: `${workspaceId}-params`,
     path: `${root}/config/params.yaml`,
@@ -39,8 +41,12 @@ function snapshotFor(root: string, workspaceId: string): WorkspaceSnapshot {
     size: 512,
     modifiedAt: SCANNED_AT,
     parseStatus: 'ok' as const,
-    paramCount: 2,
-    sourceIds: [`${workspaceId}-gain`, `${workspaceId}-tolerance`],
+    paramCount: hasArraySource ? 3 : 2,
+    sourceIds: [
+      `${workspaceId}-gain`,
+      `${workspaceId}-tolerance`,
+      ...(hasArraySource ? [`${workspaceId}-array`] : []),
+    ],
   };
   const sources: ParamSourceRef[] = [
     {
@@ -69,6 +75,23 @@ function snapshotFor(root: string, workspaceId: string): WorkspaceSnapshot {
       value: 0.05,
       editableInVscode: true,
     },
+    ...(hasArraySource
+      ? [
+          {
+            sourceId: `${workspaceId}-array`,
+            filePath: paramFile.path,
+            relativePath: paramFile.relativePath,
+            line: 10,
+            column: 7,
+            keyPath: 'gain_array',
+            group: null,
+            name: 'gain_array',
+            valueType: 'string_array' as const,
+            value: ['1.25', 'gain'],
+            editableInVscode: true,
+          },
+        ]
+      : []),
   ];
   return {
     workspaceId,
@@ -135,12 +158,35 @@ function findSource(sourceId: unknown): { source: ParamSourceRef; root: string; 
   return null;
 }
 
-function isParamJsonValue(value: unknown): value is PreviewParamWriteData['after'] {
-  if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
-    return true;
+function isScalar(value: unknown): value is null | boolean | number | string {
+  return value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string';
+}
+
+// 真实 param-write 后端只接受标量或扁平数组；嵌套 map/array 均返回 BAD_REQUEST。
+function isWritableParamValue(value: unknown): value is PreviewParamWriteData['after'] {
+  return isScalar(value) || (Array.isArray(value) && value.every(isScalar));
+}
+
+function jsonType(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
+function deepEqual(left: unknown, right: unknown): boolean {
+  if (jsonType(left) !== jsonType(right)) return false;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return left.length === right.length && left.every((item, index) => deepEqual(item, right[index]));
   }
-  if (Array.isArray(value)) return value.every(isParamJsonValue);
-  return isRecord(value) && Object.values(value).every(isParamJsonValue);
+  if (isRecord(left) && isRecord(right)) {
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) return false;
+    return leftKeys.every(
+      (key) => Object.prototype.hasOwnProperty.call(right, key) && deepEqual(left[key], right[key]),
+    );
+  }
+  return left === right;
 }
 
 function yamlScalar(value: PreviewParamWriteData['after']): string {
@@ -165,8 +211,8 @@ function previewData(body: Record<string, unknown>): PreviewParamWriteData | nul
   if (!found) return null;
   if (typeof body.filePath !== 'string' || body.filePath !== found.source.filePath) return null;
   if (typeof body.keyPath !== 'string' || body.keyPath !== found.source.keyPath) return null;
-  if (!('expectedValue' in body) || body.expectedValue !== found.source.value) return null;
-  if (!isParamJsonValue(body.newValue)) return null;
+  if (!('expectedValue' in body) || !deepEqual(body.expectedValue, found.source.value)) return null;
+  if (!isWritableParamValue(body.newValue)) return null;
   const before = yamlFragment(found.source.keyPath, found.source.value);
   const after = yamlFragment(found.source.keyPath, body.newValue);
   return {

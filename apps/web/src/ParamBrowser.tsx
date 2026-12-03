@@ -13,6 +13,14 @@ export interface SelectedPort {
   nodeType: string;
 }
 
+/** S3 可选写回入口：宿主未注入时浏览器保持纯只读。 */
+export interface ParamWriteRequest {
+  node: string;
+  param: string;
+  type: string;
+  value: ParamValue | undefined;
+}
+
 interface ParamRow {
   ref: ParamBindingRef;
   name: string;
@@ -35,6 +43,7 @@ export function ParamBrowser({
   onBind,
   onUnbind,
   onTypeReject,
+  onWrite,
 }: {
   client: RosClient;
   status: RosStatus;
@@ -42,6 +51,7 @@ export function ParamBrowser({
   onBind: (ref: ParamBindingRef, valueType: BindingValueType) => void;
   onUnbind: (ref: ParamBindingRef) => void;
   onTypeReject: (reason: string, param?: string) => void;
+  onWrite?: (request: ParamWriteRequest) => void;
 }) {
   const [filter, setFilter] = useState('');
   const [rows, setRows] = useState<ParamRow[]>([]);
@@ -311,6 +321,23 @@ export function ParamBrowser({
                         绑定
                       </button>
                     )}
+                    {onWrite ? (
+                      <button
+                        type="button"
+                        data-testid="param-write-entry-browser"
+                        data-param={row.name}
+                        onClick={() =>
+                          onWrite({
+                            node: row.ref.node,
+                            param: row.ref.param,
+                            type: row.type,
+                            value: row.value,
+                          })
+                        }
+                      >
+                        写回
+                      </button>
+                    ) : null}
                   </div>
                 );
               })}

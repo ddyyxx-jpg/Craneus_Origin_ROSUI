@@ -43,7 +43,25 @@ import {
 import { WORKSPACE_ROOTS } from './ui/Explorer';
 import { createAgentClient, type AgentTransport } from './services/agentClient';
 import { createMockAgentTransport, type MockAgentTransport } from './workspace/mockTransport';
-import { setParamNodeOpenVscode } from './paramNodes/injection';
+import { setParamNodeOpenVscode, setParamNodeOpenWrite } from './paramNodes/injection';
+import type {
+  ParamJsonValue,
+  ParamSourceRef as WorkspaceParamSourceRef,
+  WorkspaceSnapshot,
+} from './services/agentClient';
+import {
+  ParamSourceRef as ParamSourceRefClass,
+  type ParamSourceJsonValue,
+  type ParamWriteRequest,
+} from './paramNodes';
+import type { ParamWriteRequest as ParamBrowserWriteRequest } from './ParamBrowser';
+import { createM2Client } from './services/m2Client';
+import { loadM2Settings, type M2Settings } from './settings';
+import { SettingsPanel } from './settings';
+import { ParamWriteDialog } from './paramWrite';
+import type { ParamWriteEntry } from './paramWrite';
+import { RunPanel } from './execution';
+import { useParamWatcher } from './workspace/useParamWatcher';
 
 const AUTO_COMMIT_DELAY_MS = 80;
 const SCRIPT_COMMIT_EVENT = 'rosui:script-committed';
@@ -63,6 +81,24 @@ function resolveInitialWorkspaceTransport(): AgentTransport {
 
 function snapshot(handle: EditorHandle | null): GraphIR | null {
   return handle ? toGraphIR(handle) : null;
+}
+
+function matchesRosParam(source: WorkspaceParamSourceRef, request: string): boolean {
+  return source.name === request || source.keyPath.split('.').at(-1) === request;
+}
+
+function toParamSourceRef(source: ParamWriteRequest['source']): ParamSourceRefClass {
+  return source instanceof ParamSourceRefClass ? source : new ParamSourceRefClass(source);
+}
+
+function toWritableJson(value: ParamSourceJsonValue): ParamJsonValue {
+  return value === null || typeof value !== 'object'
+    ? value
+    : Array.isArray(value)
+      ? value.map(toWritableJson)
+      : Object.fromEntries(
+          Object.entries(value).map(([key, entry]) => [key, toWritableJson(entry)]),
+        );
 }
 
 const STATUS_TEXT: Record<RosStatus, string> = {
@@ -116,11 +152,16 @@ export function App() {
     setWorkspaceState((previous) => workspaceReducer(previous, action));
   };
   const workspaceControllerRef = useRef<WorkspaceController | null>(null);
+  const transportRef = useRef<AgentTransport | null>(null);
+  const m2ClientRef = useRef<ReturnType<typeof createM2Client> | null>(null);
   if (!workspaceControllerRef.current) {
     const transport = resolveInitialWorkspaceTransport();
+    transportRef.current = transport;
+    m2ClientRef.current = createM2Client(transport);
     if (import.meta.env.DEV) {
-      (window as unknown as { __rosuiWorkspaceCalls: unknown }).__rosuiWorkspaceCalls =
-        (transport as Partial<MockAgentTransport>).calls ?? [];
+      const calls = (transport as Partial<MockAgentTransport>).calls ?? [];
+      (window as unknown as { __rosuiWorkspaceCalls: unknown }).__rosuiWorkspaceCalls = calls;
+      (window as unknown as { __rosuiM2Calls: unknown }).__rosuiM2Calls = calls;
     }
     workspaceControllerRef.current = createWorkspaceController(
       initialWorkspaceState(WORKSPACE_ROOTS),
@@ -130,7 +171,14 @@ export function App() {
     );
   }
   const workspaceController = workspaceControllerRef.current;
+  const m2Client = m2ClientRef.current!;
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [m2Settings, setM2SettingsState] = useState<M2Settings>(() => loadM2Settings());
+  const setM2Settings = useCallback((next: M2Settings) => {
+    setM2SettingsState(next);
+  }, []);
+  const [paramWriteEntries, setParamWriteEntries] = useState<ParamWriteEntry[]>([]);
+  const [paramWriteOpen, setParamWriteOpen] = useState(false);
 
   // T-032：历史/剪贴板放在 ref 里，状态变化不触发画布 effect 重建。
   const historyRef = useRef<SnapshotState>(createSnapshotState());
@@ -368,6 +416,7 @@ export function App() {
         path: request.path,
         line: request.line,
         column: request.column,
+        dryRun: m2Settings.vscodeDryRun,
       });
       void call
         .then((envelope) => {
@@ -381,7 +430,44 @@ export function App() {
         });
     });
     return dispose;
-  }, [workspaceController.client, pushToast]);
+  }, [workspaceController.client, pushToast, m2Settings.vscodeDryRun]);
+
+  const openParamWrite = useCallback(
+    (request: ParamWriteRequest): void => {
+      setParamWriteEntries([
+        {
+          source: toParamSourceRef(request.source),
+          expectedValue: toWritableJson(request.expectedValue),
+          newValue: toWritableJson(request.newValue),
+        },
+      ]);
+      setParamWriteOpen(true);
+    },
+    [],
+  );
+
+  useEffect(() => setParamNodeOpenWrite(openParamWrite), [openParamWrite]);
+
+  const handleWorkspaceWrite = useCallback(
+    (request: ParamBrowserWriteRequest) => {
+      const source = workspaceState.snapshot?.paramSources.find((candidate) =>
+        matchesRosParam(candidate, request.param),
+      );
+      if (!source) {
+        pushToast({
+          kind: 'validate',
+          reason: '未找到该 ROS 参数对应的 YAML 来源，无法写回',
+        });
+        return;
+      }
+      openParamWrite({
+        source: new ParamSourceRefClass(source),
+        expectedValue: toWritableJson((request.value ?? null) as ParamSourceJsonValue),
+        newValue: toWritableJson((request.value ?? null) as ParamSourceJsonValue),
+      });
+    },
+    [workspaceState.snapshot, openParamWrite, pushToast],
+  );
 
   useEffect(() => {
     void workspaceController.loadRecent();
@@ -411,6 +497,26 @@ export function App() {
   const connected = binding.status === 'connected';
   const activeWorkspace =
     WORKSPACE_ROOTS.find((root) => root.id === workspaceState.activeId) ?? WORKSPACE_ROOTS[0];
+
+  const onWatcherSnapshot = useCallback(
+    (next: WorkspaceSnapshot) => {
+      dispatchWorkspace({
+        type: 'snapshot',
+        snapshot: next,
+        recent: workspaceStateRef.current.recent,
+        notice: `参数轮询检测到更新：${next.paramSources.length} 个参数源`,
+      });
+    },
+    [],
+  );
+  useParamWatcher({
+    enabled: m2Settings.watcherEnabled && activeWorkspace !== undefined,
+    intervalMs: m2Settings.watcherIntervalMs,
+    root: activeWorkspace?.path ?? '',
+    workspaceId: activeWorkspace?.id ?? '',
+    client: workspaceController.client,
+    onSnapshot: onWatcherSnapshot,
+  });
 
   const { bind, unbind } = binding;
   /** 动态新增的节点也要注册进绑定层，否则参数浏览器能「绑定成功」但实际没有订阅。 */
@@ -1040,8 +1146,21 @@ export function App() {
             onBind={handleBind}
             onUnbind={handleUnbind}
             onTypeReject={handleTypeReject}
+            onWrite={handleWorkspaceWrite}
           />
           {irPanel}
+          <SettingsPanel settings={m2Settings} onChange={setM2Settings} />
+          {activeWorkspace ? (
+            <RunPanel root={activeWorkspace.path} settings={m2Settings} client={m2Client} />
+          ) : null}
+          <ParamWriteDialog
+            open={paramWriteOpen}
+            source={paramWriteEntries}
+            settings={m2Settings}
+            client={m2Client}
+            onClose={() => setParamWriteOpen(false)}
+            onApplied={() => void workspaceController.rescan()}
+          />
         </>
       }
       bottom={<BottomPanel diagnostics={workspaceState.diagnostics} notice={workspaceState.notice} />}

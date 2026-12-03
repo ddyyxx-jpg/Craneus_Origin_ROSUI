@@ -3,6 +3,7 @@ import type { ParamEventLike } from '../ros/types';
 import {
   ParamSourceRef,
   resolveSourceValue,
+  type OpenParamWrite,
   type OpenVscode,
 } from './model';
 
@@ -24,6 +25,23 @@ export function setParamNodeOpenVscode(callback: OpenVscode): () => void {
 
 export function getParamNodeOpenVscode(): OpenVscode {
   return (request) => openVscode(request);
+}
+
+/**
+ * 写回弹窗注入点：默认 no-op，App 可按当前 workspace 的 M2Client/设置打开 ParamWriteDialog。
+ * 不注入时节点只展示 VSCode 入口，不会产生任何写回请求。
+ */
+let openParamWrite: OpenParamWrite = () => undefined;
+
+export function setParamNodeOpenWrite(callback: OpenParamWrite): () => void {
+  openParamWrite = callback;
+  return () => {
+    if (openParamWrite === callback) openParamWrite = () => undefined;
+  };
+}
+
+export function getParamNodeOpenWrite(): OpenParamWrite {
+  return (request) => openParamWrite(request);
 }
 
 /** App 集成可注入当前值快照；未注入时通过 RosClient 缓存按 keyPath 查找。 */

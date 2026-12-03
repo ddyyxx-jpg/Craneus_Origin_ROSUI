@@ -10,6 +10,15 @@ import type {
   WorkspaceOpenResult,
   WorkspaceSnapshot,
 } from '../services/agentClient';
+import type {
+  ListProcessesData,
+  PlanExecutionData,
+  PreviewParamWriteData,
+  ProcessInfo,
+  StartExecutionData,
+  StopExecutionData,
+  WriteParamData,
+} from '../services/m2Client';
 import type { AgentTransport } from '../services/agentClient';
 
 export const MOCK_ROOTS = [
@@ -116,6 +125,72 @@ function rootId(root: string): string {
   return `mock-${root.split('/').filter(Boolean).at(-1) ?? 'workspace'}`;
 }
 
+function findSource(sourceId: unknown): { source: ParamSourceRef; root: string; workspaceId: string } | null {
+  if (typeof sourceId !== 'string') return null;
+  for (const root of MOCK_ROOTS) {
+    const workspaceId = rootId(root.path);
+    const source = snapshotFor(root.path, workspaceId).paramSources.find((item) => item.sourceId === sourceId);
+    if (source) return { source, root: root.path, workspaceId };
+  }
+  return null;
+}
+
+function previewData(body: Record<string, unknown>): PreviewParamWriteData | null {
+  const found = findSource(body.sourceId);
+  if (!found) return null;
+  if (typeof body.filePath !== 'string' || body.filePath !== found.source.filePath) return null;
+  if (typeof body.keyPath !== 'string' || body.keyPath !== found.source.keyPath) return null;
+  if (!('expectedValue' in body) || !('newValue' in body)) return null;
+  return {
+    protocol: 2,
+    sourceId: found.source.sourceId,
+    keyPath: found.source.keyPath,
+    line: found.source.line,
+    column: found.source.column,
+    before: found.source.value,
+    after: body.newValue as PreviewParamWriteData['after'],
+    unifiedDiff: `--- a/${found.source.relativePath}\n+++ b/${found.source.relativePath}\n-${found.source.value}\n+${String(body.newValue)}`,
+    wouldWrite: true,
+  };
+}
+
+function executionPlan(body: Record<string, unknown>): PlanExecutionData | null {
+  if (typeof body.workspaceRoot !== 'string' || typeof body.templateId !== 'string') return null;
+  let argv: string[];
+  switch (body.templateId) {
+    case 'build':
+      argv = ['colcon', 'build', '--base-paths', body.workspaceRoot];
+      break;
+    case 'launch':
+      if (typeof body.packageName !== 'string' || !body.packageName) return null;
+      if (typeof body.launchFile !== 'string' || !body.launchFile) return null;
+      argv = ['ros2', 'launch', body.packageName, body.launchFile];
+      break;
+    case 'node':
+      if (typeof body.packageName !== 'string' || !body.packageName) return null;
+      if (typeof body.nodeName !== 'string' || !body.nodeName) return null;
+      argv = ['ros2', 'run', body.packageName, body.nodeName];
+      break;
+    case 'visualizer':
+      if (body.visualizer !== 'rviz' && body.visualizer !== 'gazebo') return null;
+      argv = [body.visualizer === 'rviz' ? 'rviz2' : 'gazebo'];
+      break;
+    default:
+      return null;
+  }
+  return {
+    protocol: 2,
+    templateId: body.templateId,
+    argv,
+    cwd: body.workspaceRoot,
+    env: {},
+    dryRun: true,
+    warnings: [],
+  };
+}
+
+const MOCK_PROCESSES: ProcessInfo[] = [];
+
 export interface MockAgentTransport extends AgentTransport {
   readonly calls: AgentEnvelopeCall[];
 }
@@ -136,6 +211,20 @@ export function createMockAgentTransport(): MockAgentTransport {
     ): Promise<ApiEnvelope<T>> {
       void options;
       calls.push({ method, path, body });
+      const globals = globalThis as unknown as {
+        __rosuiM2NextError?: { code?: unknown; message?: unknown };
+      };
+      const nextError = globals.__rosuiM2NextError;
+      if (nextError) {
+        delete globals.__rosuiM2NextError;
+        return Promise.resolve({
+          ok: false,
+          error: {
+            code: typeof nextError.code === 'string' ? nextError.code : 'BAD_REQUEST',
+            message: typeof nextError.message === 'string' ? nextError.message : 'mock: forced error',
+          },
+        } as ApiEnvelope<T>);
+      }
       if (path === '/api/health') {
         return Promise.resolve(
           success({
@@ -196,6 +285,120 @@ export function createMockAgentTransport(): MockAgentTransport {
             configPath: '/home/ddyyxx/.config/rosui/workspaces.json',
           }) as ApiEnvelope<T>,
         );
+      }
+      if (path === '/api/param/write/preview' && isRecord(body)) {
+        const data = previewData(body);
+        if (!data) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'BAD_REQUEST', message: 'mock: invalid param write preview' },
+          });
+        }
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/param/write' && isRecord(body)) {
+        const preview = previewData(body);
+        if (!preview) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'BAD_REQUEST', message: 'mock: invalid param write' },
+          });
+        }
+        const dryRun = body.dryRun !== false;
+        if (!dryRun && body.allowWrite !== true) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'WRITE_DISABLED', message: 'mock: write not allowed' },
+          });
+        }
+        const data: WriteParamData = {
+          protocol: 2,
+          sourceId: preview.sourceId,
+          rewrittenPath: `${preview.keyPath}.mock`,
+          backupPath: dryRun ? null : `${preview.keyPath}.bak`,
+          bytesWritten: dryRun ? 0 : JSON.stringify(preview.after).length,
+          wouldWrite: true,
+        };
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/execution/plan' && isRecord(body)) {
+        const data = executionPlan(body);
+        if (!data) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'BAD_REQUEST', message: 'mock: invalid execution plan' },
+          });
+        }
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/execution/start' && isRecord(body)) {
+        const plan = executionPlan(body);
+        if (!plan) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'BAD_REQUEST', message: 'mock: invalid execution start' },
+          });
+        }
+        const dryRun = body.dryRun !== false;
+        if (dryRun) {
+          return Promise.resolve(success(plan satisfies StartExecutionData) as ApiEnvelope<T>);
+        }
+        if (body.allowExecute !== true) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'WRITE_DISABLED', message: 'mock: execute not allowed' },
+          });
+        }
+        const processId = `mock-process-${MOCK_PROCESSES.length + 1}`;
+        const startedAt = '2026-12-03T00:00:00Z';
+        const data: StartExecutionData = {
+          protocol: 2,
+          processId,
+          templateId: plan.templateId,
+          argv: plan.argv,
+          cwd: plan.cwd,
+          dryRun: false,
+          startedAt,
+          pid: 40000 + MOCK_PROCESSES.length + 1,
+        };
+        MOCK_PROCESSES.push({
+          processId,
+          templateId: plan.templateId,
+          argv: plan.argv,
+          cwd: plan.cwd,
+          pid: data.pid,
+          startedAt,
+          running: true,
+          exitCode: null,
+        });
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/execution/stop' && isRecord(body)) {
+        const processId = body.processId;
+        if (typeof processId !== 'string') {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'BAD_REQUEST', message: 'mock: invalid processId' },
+          });
+        }
+        const process = MOCK_PROCESSES.find((item) => item.processId === processId);
+        if (!process) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'NOT_FOUND', message: 'mock: process not found' },
+          });
+        }
+        process.running = false;
+        process.exitCode = 0;
+        const data: StopExecutionData = { protocol: 2, processId, stopped: true, exitCode: 0 };
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/execution/processes') {
+        const data: ListProcessesData = {
+          protocol: 2,
+          processes: MOCK_PROCESSES.map((process) => ({ ...process, argv: [...process.argv] })),
+        };
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
       }
       if (path === '/api/vscode/open' && isRecord(body)) {
         if (

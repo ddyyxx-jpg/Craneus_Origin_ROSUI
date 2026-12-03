@@ -1,0 +1,95 @@
+import { useEffect, useRef } from 'react';
+import type { AgentClient, ParamSourceRef, WorkspaceSnapshot } from '../services/agentClient';
+import { clampWatcherInterval } from '../settings';
+
+export const PARAM_WATCHER_DEBOUNCE_MS = 250;
+
+export interface UseParamWatcherOptions {
+  enabled: boolean;
+  intervalMs: number;
+  root: string;
+  workspaceId: string;
+  client: Pick<AgentClient, 'scanWorkspace'>;
+  onSnapshot: (snapshot: WorkspaceSnapshot) => void;
+}
+
+export function paramSourcesSignature(sources: readonly ParamSourceRef[]): string {
+  return JSON.stringify(
+    sources.map((source) => [
+      source.sourceId,
+      source.filePath,
+      source.keyPath,
+      source.line,
+      source.column,
+      source.valueType,
+      source.value,
+      source.editableInVscode,
+    ]),
+  );
+}
+
+export function useParamWatcher(options: UseParamWatcherOptions): void {
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
+  useEffect(() => {
+    if (!options.enabled) return;
+
+    const intervalMs = clampWatcherInterval(options.intervalMs);
+    const debounceMs = Math.min(Math.max(Math.floor(intervalMs / 4), 200), 300);
+    let disposed = false;
+    let inFlight = false;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let signature: string | null = null;
+
+    const clearDebounce = (): void => {
+      if (debounceTimer !== null) clearTimeout(debounceTimer);
+      debounceTimer = null;
+    };
+
+    const scan = async (): Promise<void> => {
+      if (disposed || inFlight) return;
+      inFlight = true;
+      const current = optionsRef.current;
+      try {
+        const envelope = await current.client.scanWorkspace({
+          root: current.root,
+          workspaceId: current.workspaceId,
+        });
+        if (disposed || !envelope.ok) return;
+        const next = envelope.data.snapshot;
+        const nextSignature = paramSourcesSignature(next.paramSources);
+        if (signature === null) {
+          signature = nextSignature;
+          return;
+        }
+        if (nextSignature === signature) return;
+        signature = nextSignature;
+        clearDebounce();
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          if (!disposed) optionsRef.current.onSnapshot(next);
+        }, debounceMs);
+      } catch {
+        // Polling failures are transient; keep the previous signature and retry.
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const schedule = (): void => {
+      if (disposed) return;
+      void scan();
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        schedule();
+      }, intervalMs);
+    };
+
+    schedule();
+    return () => {
+      disposed = true;
+      clearDebounce();
+    };
+  }, [options.enabled, options.intervalMs, options.root, options.workspaceId, options.client, options.onSnapshot]);
+}

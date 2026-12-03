@@ -169,7 +169,7 @@ export interface AgentEnvelopeCall {
 export interface AgentClient {
   health(): Promise<ApiEnvelope<HealthData>>;
   openWorkspace(req: WorkspaceOpenRequest): Promise<ApiEnvelope<WorkspaceOpenResult>>;
-  scanWorkspace(req: { workspaceId?: string; root?: string }): Promise<ApiEnvelope<ScanResult>>;
+  scanWorkspace(req: { workspaceId?: string; root?: string } & AgentRequestOptions): Promise<ApiEnvelope<ScanResult>>;
   recentWorkspaces(req?: RecentWorkspacesRequest): Promise<ApiEnvelope<RecentWorkspacesData>>;
   openInVscode(req: {
     path: string;
@@ -189,7 +189,13 @@ export function createAgentClient(transport: AgentTransport): AgentClient {
         { root },
         signal === undefined ? undefined : { signal },
       ),
-    scanWorkspace: (req) => transport.request<ScanResult>('POST', '/api/workspace/scan', req),
+    scanWorkspace: ({ signal, ...req }) =>
+      transport.request<ScanResult>(
+        'POST',
+        '/api/workspace/scan',
+        req,
+        signal === undefined ? undefined : { signal },
+      ),
     recentWorkspaces: ({ signal } = {}) =>
       transport.request<RecentWorkspacesData>(
         'GET',
@@ -197,6 +203,11 @@ export function createAgentClient(transport: AgentTransport): AgentClient {
         undefined,
         signal === undefined ? undefined : { signal },
       ),
-    openInVscode: (req) => transport.request<VscodeOpenData>('POST', '/api/vscode/open', req),
+    openInVscode: (req) =>
+      transport.request<VscodeOpenData>(
+        'POST',
+        '/api/vscode/open',
+        req.dryRun === false ? req : (({ dryRun: _dryRun, ...body }) => body)(req),
+      ),
   };
 }

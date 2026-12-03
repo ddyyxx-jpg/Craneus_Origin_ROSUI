@@ -1,10 +1,10 @@
 # M6 Phase 2-M1 验收报告 — 工作区 / 本机只读 agent / 参数源
 
-- 分支：`feat/m6-phase2-workspace-agent`（PR #8 已推送过 `96ba170`，更早基线 `fe04efe72cd2aee8981ce34ae2502617b3401f7a`；两轮 review 全部 P2 已复核/修复，随后普通 commit + push 更新 PR #8，不 merge、不 force-push，最终远端 head 以 PR #8 `headRefOid` 为准；OPEN/MERGEABLE，未 merge）
-- 日期：2026-11-29（更新 2026-12-02）
-- 契约：[`docs/M6-phase2-contract.md`](../M6-phase2-contract.md)（`M1 / protocol 1` 不变）
-- 状态：两轮 review `6101196537` / `6126658884` 的全部 P2（首轮 P2-1..8、二轮 P2-1..7）已完成全量复核与修复（见 §7），`p2-final-review` 静态终审结论为「无 P0/P1，需门禁收尾」；`p2-gate-final5` 于 2026-12-02 22:23–22:26 CST 以 12 项串行 exit 0 判定组合 `GATE_PASS`。随后按用户授权做普通 commit + push 更新 PR #8，不 merge、不 force-push，最终 head 以 PR #8 `headRefOid` 为准。
-- 门禁口径（本轮唯一权威）：`p2-gate-final5` 默认全量 e2e `67 tests → 65 passed + 2 skipped + 0 failed (2.1m)`，隔离 perf `2 passed (3.5s)`，full `firstFrameMs=680.4 / dragAvg=0.015 / dragMax=0.0175`、placeholder `firstFrameMs=272.8 / dragAvg=0.0125 / dragMax=0.175`、`nodeCount=200 / connectionCount=149`，build/check 0、vitest 17 files / 107 tests、Python agent 32 / project 23 / 全量 discover 55、`git diff --check` 0、端口/进程干净，详见 §7.3。同日 `p2-gate-final4`（加固前）亦全绿（e2e 67→65+2/0、2.1m；perf 2 passed，full 676.7 / placeholder 278.6），作为耗时稳定性佐证，但本轮数字以 final5 为准。第 1–5 节 `96ba170` 当时数字保留为历史，不代表已合入主线。
+- 分支：`feat/m6-phase2-workspace-agent`（**PR #8 已用普通 merge 合并：state=`MERGED`，mergedAt=`2026-12-03T01:25:09Z`，mergeCommit=`edc1c32eb21e9876623f4173b839ea7c5c36f45b`；远端 main=head=`edc1c32`**；更早推送过 `96ba170`，基线 `fe04efe72cd2aee8981ce34ae2502617b3401f7a`）
+- 日期：2026-11-29（更新 2026-12-03）
+- 契约：[`docs/M6-phase2-contract.md`](../M6-phase2-contract.md)（`M1 / protocol 1` 不变）；M2 交付见 [`docs/reviews/M6-phase2-m2-acceptance.md`](M6-phase2-m2-acceptance.md)
+- 状态：两轮 review `6101196537` / `6126658884` 的全部 P2（首轮 P2-1..8、二轮 P2-1..7）已完成全量复核与修复（见 §7），`p2-final-review` 静态终审结论为「无 P0/P1，需门禁收尾」；`p2-gate-final5` 于 2026-12-02 22:23–22:26 CST 以 12 项串行 exit 0 判定组合 `GATE_PASS`。**PR #8 已合并 edc1c32（2026-12-03）**；M2 S1–S6 从 `main@edc1c32` 切 `feat/m6-phase2-m2-full` 完成并通过 `m2-gate3`，详见 M2 验收报告。
+- 门禁口径（M1 历史权威）：`p2-gate-final5` 默认全量 e2e `67 tests → 65 passed + 2 skipped + 0 failed (2.1m)`，隔离 perf `2 passed (3.5s)`，full `firstFrameMs=680.4 / dragAvg=0.015 / dragMax=0.0175`、placeholder `firstFrameMs=272.8 / dragAvg=0.0125 / dragMax=0.175`、`nodeCount=200 / connectionCount=149`，build/check 0、vitest 17 files / 107 tests、Python agent 32 / project 23 / 全量 discover 55、`git diff --check` 0、端口/进程干净，详见 §7.3。同日 `p2-gate-final4`（加固前）亦全绿（e2e 67→65+2/0、2.1m；perf 2 passed，full 676.7 / placeholder 278.6），作为耗时稳定性佐证，但 M1 数字以 final5 为准。第 1–5 节 `96ba170` 当时数字保留为历史；M2 当前门禁见 [`docs/reviews/M6-phase2-m2-acceptance.md`](M6-phase2-m2-acceptance.md)。
 
 ## 1. 范围 / 非范围
 
@@ -97,14 +97,14 @@ Phase2-M1 全量 e2e 从首轮执行到 `pr8-gate-final2` / `pr8-gate-final3` �
 - **首轮 P2 已修（`96ba170` 当时，见 §7 全量复核）**：P2-1..8 已闭环（YAML alias/大小上限与 scanner 文本回退 warning、`root="/"` 白名单规范化且 symlink 逃逸仍拒绝、VSCode dryRun 在 `_find_editor()` 前返回 argv、HTTP socket timeout/Content-Length 严格校验/拒绝 chunked/短读与非法长度 400 + `Connection: close`、通用错误 envelope 不回显绝对路径、backup 名 pid+uuid4hex 唯一后缀与 `workspaces.json.lock` flock 串行化 recent、前端超时/错误/recent/Explorer 不暴露绝对路径与 `e2e/m6-workspace-race.spec.ts` 真实注入 transport、`server.py --help` 不绑定端口与根级 unittest discover 修复）。
 - **内部复核项（已完成，见 §7）**：`App.tsx` cleanup abort 默认 `recentController`（snapshot 自带 recent 且 e2e 覆盖，真实独立 `loadRecent` 刷新可能被静默取消）；HTTP timeout 返回 `BAD_REQUEST` envelope 而非单独错误码，契约写明「本地传输超时映射为 BAD_REQUEST，M1 协议不变」；普通 `error` 与 `load-error` 语义已按 store 测试区分——`apps/web/src/workspace/store.ts` 的普通 `error` 仅由 `openSource` 辅助失败触发，保留旧 snapshot 是预期；扫描失败走 `load-error`，会清空 snapshot/diagnostics，`apps/web/src/workspace/store.test.ts:238-257` 已验证。
 - **其他边界**：`__pycache__/` 不提交。
-- **合并/推送边界**：PR #8 已推送过 `96ba170`；两轮 review 全部 P2 已完成复核/修复且 `p2-gate-final5` 组合 `GATE_PASS`，随后按用户授权普通 commit + push 更新 PR #8，不 merge、不 force-push；最终远端 head 以 PR #8 `headRefOid` 为准，不声称主线已合入。
+- **合并/推送边界**：**PR #8 已合并 edc1c32（2026-12-03）**：普通 merge，state=`MERGED`，mergedAt=`2026-12-03T01:25:09Z`，mergeCommit=`edc1c32eb21e9876623f4173b839ea7c5c36f45b`，远端 main=head=`edc1c32`；两轮 review 全部 P2 已完成复核/修复且 `p2-gate-final5` 组合 `GATE_PASS`。
 
 ## 6. 审查状态
 
 - 独立复审：`pr8-reviewer-final` 增量终审结论为**可发布**，无新 P0/P1；第 5 节记录当时低风险 / 内部复核项口径，§7 记录当前全量复核状态。`phase2-reviewer3` 为历史基线，不再是最终结论。
 - P1 闭合：P1-1（`App.tsx`/`store.ts` 切根读最新 `activeId`）、P1-2（generation + `AbortSignal`/超时竞态防护）、P1-3（`manager.py` 创建失败逆序回滚与测试）、P1-4（三份文档同步）。首轮 P2-1..8 在 `96ba170` 当时闭合（详见第 5 节）；两轮 review 的全部 P2 已完成复核/修复，见 §7。
 - `96ba170` 当时最终门禁由 `pr8-gate-final2` 默认全量 e2e + 其它门禁全绿，加 `pr8-gate-final3` 隔离 perf `2 passed`，组合为当时 `GATE_PASS`；证据数字见第 3 节。final2 perf dragAvg 时序离群经 triage + 隔离复跑闭合，未改断言/阈值/产品；当时 perf 权威数字为 full 1485.8ms / placeholder 296.8ms。本轮 P2 修复后以上数字仅作历史，不作为本轮门禁结果。
-- 交付边界：PR #8 已推送过 `96ba170`，两轮 review 全部 P2 已完成复核/修复，`p2-gate-final5` 组合 `GATE_PASS`；随后普通 commit + push 更新 PR #8，不 merge、不 force-push；最终远端 head 以 PR #8 `headRefOid` 为准；不代表已合入主线。
+- 交付边界：**PR #8 已合并 edc1c32（2026-12-03）**，普通 merge，远端 main=head=`edc1c32`；两轮 review 全部 P2 已完成复核/修复，`p2-gate-final5` 组合 `GATE_PASS` 为历史权威数字；M2 交付与 `m2-gate3` 见 [`docs/reviews/M6-phase2-m2-acceptance.md`](M6-phase2-m2-acceptance.md)。
 
 ## 7. P2 全量复核（已完成）
 
@@ -128,7 +128,7 @@ Phase2-M1 全量 e2e 从首轮执行到 `pr8-gate-final2` / `pr8-gate-final3` �
   5. 二轮 P2-5：`services/rosui-agent/api/workspace_routes.py:47-50`、`services/rosui-agent/api/vscode_routes.py:38-39`、`services/rosui-agent/api/project_routes.py:156-157` 仍可能把 `str(exc)` 绝对路径带进 detail；server 通用路径已脱敏，建议统一。
   6. 二轮 P2-6：`services/rosui-agent/tests/agent/test_routes.py` 已补真实 loopback framing，但 project/vscode 仍未走 `RosuiAgent.dispatch` / 真实 HTTP，建议补 dispatch 级用例。
   7. 二轮 P2-7：YAML 超限时文本回退 `parseStatus=ok` 仅加 warning，建议在响应中标注「未解析」。
-- 内部复核项（非 GitHub review 条目，不挂 review ID）：① `apps/web/src/App.tsx:386-390` cleanup abort 共享 `recentController`（`apps/web/src/workspace/store.ts:164-179`）；② `apps/web/src/services/httpAgentTransport.ts:104-107` timeout 返回 `BAD_REQUEST` envelope，契约无 `TIMEOUT`/`UNAVAILABLE`，结论沿用 v1 九项 ErrorCode 并在契约写明「本地传输超时映射为 BAD_REQUEST，M1 协议不变」；③ 文档措辞不一致（本轮已统一为「已推送过 `96ba170` / 当前复核修复 / 普通 push 更新 / headRefOid」）；④ 首轮 P2-7 中“普通 `error` 不清旧 snapshot”按当前实现语义判读：`apps/web/src/workspace/store.ts` 普通 `error` 仅由 `openSource` 辅助失败触发，保留旧 snapshot 是预期；扫描失败走 `load-error`，清 snapshot/diagnostics，`apps/web/src/workspace/store.test.ts:238-257` 已验证。
+- 内部复核项（非 GitHub review 条目，不挂 review ID）：① `apps/web/src/App.tsx:386-390` cleanup abort 共享 `recentController`（`apps/web/src/workspace/store.ts:164-179`）；② `apps/web/src/services/httpAgentTransport.ts:104-107` timeout 返回 `BAD_REQUEST` envelope，契约无 `TIMEOUT`/`UNAVAILABLE`，结论沿用 v1 九项 ErrorCode 并在契约写明「本地传输超时映射为 BAD_REQUEST，M1 协议不变」；③ 文档措辞已在合并后统一；④ 首轮 P2-7 中“普通 `error` 不清旧 snapshot”按当前实现语义判读：`apps/web/src/workspace/store.ts` 普通 `error` 仅由 `openSource` 辅助失败触发，保留旧 snapshot 是预期；扫描失败走 `load-error`，清 snapshot/diagnostics，`apps/web/src/workspace/store.test.ts:238-257` 已验证。
 
 ### 7.2 修复分工与最终结论（已完成）
 - frontend（`pr8-p2-frontend`）：前端相关 P2 与终审低风险项已落地，覆盖 `apps/web/src/services/httpAgentTransport.ts`/`store.ts` 及单测；本轮全量 vitest 17 files / 107 tests passed。
@@ -136,10 +136,10 @@ Phase2-M1 全量 e2e 从首轮执行到 `pr8-gate-final2` / `pr8-gate-final3` �
 - docs（`pr8-p2-docs`）：仅 `README.md`、`docs/backlog.md`、本报告、`docs/M6-phase2-contract.md` 文档写域；不改 `services/rosui-agent/README.md`、源码、测试、e2e（`docs/M6-phase2-m2-plan.md` 由另一代理负责，本代理未改）。文档状态/门禁/占位已按 `p2-gate-final5` 回填。
 - lead：门禁计划、范围裁定、终审与发布决策；`p2-final-review` 静态终审「无 P0/P1，需门禁收尾」，随后 `p2-gate`、`p2-gate-final4`（加固前）、`p2-gate-final5`（加固后）均把门禁跑绿；本轮状态为已完成。
 
-### 7.3 本轮门禁字段（`p2-gate-final5` 唯一权威）
+### 7.3 本轮门禁字段（`p2-gate-final5` 为 M1 历史权威）
 | 字段 | 本轮最终值 |
 |---|---|
-| 本轮源码修复 commit hash | 本轮修复 commit 与最终 head 以 PR #8 `headRefOid` 为准（普通 push 后查询），不在文档中预先写死 |
+| 本轮源码修复 commit hash | PR #8 已用普通 merge 合并，mergeCommit=`edc1c32eb21e9876623f4173b839ea7c5c36f45b`，远端 main=head=`edc1c32`；`96ba170` 为历史推送点 |
 | `corepack pnpm build` | exit 0；Vite v7.3.8，217 modules transformed，built in 1.07s |
 | `corepack pnpm check` | exit 0；tsc apps/web + packages/ir 通过，IR vitest 1 file / 5 tests |
 | 全量 `vitest` | `corepack pnpm -w exec vitest --run apps/web/src packages/ir` exit 0；17 files / 107 tests passed，421ms |
@@ -150,7 +150,7 @@ Phase2-M1 全量 e2e 从首轮执行到 `pr8-gate-final2` / `pr8-gate-final3` �
 | 隔离 perf e2e（full / placeholder / dragAvg） | `ROSUI_PERF=1 … e2e/perf.spec.ts` exit 0；2 passed (3.5s)；full `firstFrameMs=680.4 / dragAvg=0.015 / dragMax=0.0175`，placeholder `firstFrameMs=272.8 / dragAvg=0.0125 / dragMax=0.175`，`nodeCount=200 / connectionCount=149` |
 | 预检 / 收尾差异 | 预检 branch `feat/m6-phase2-workspace-agent`、HEAD `96ba170…`、19 个 tracked 修改、`git diff --stat` = 19 files changed, 712 insertions(+), 48 deletions(-)；收尾 `git diff --check` exit 0，status/diff --stat 与预检一致 |
 | 端口/进程终态 | 5180/9090/8787 无监听；无 vite/playwright/rosbridge/rosapi_node/rosui_demo/rosui_late 残留 |
-| PR #8 最终 `headRefOid` | 本轮修复 commit 与最终 head 以 PR #8 `headRefOid` 为准（普通 push 后查询），不预先写死新 commit hash |
+| PR #8 最终 `headRefOid` | state=`MERGED`，mergedAt=`2026-12-03T01:25:09Z`，mergeCommit=`edc1c32eb21e9876623f4173b839ea7c5c36f45b`；远端 main=head=`edc1c32` |
 
 `p2-gate-final5`（2026-12-02 22:23–22:26 CST，12 项串行 exit 0）为唯一权威；同日早些的 `p2-gate-final4`（加固前探针）亦全绿，默认全量 e2e 67→65+2/0、2.1m，隔离 perf 2 passed，full 676.7 / placeholder 278.6，仅作为耗时稳定性佐证。第 1–5 节既有 `GATE_PASS` 数字代表 `96ba170` 当时状态，保留为历史，不覆盖也不作为本轮门禁数字。真执行与 ROSWORK 写入不进默认 e2e，需用户当前对话明确授权。
 

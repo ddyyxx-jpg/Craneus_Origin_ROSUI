@@ -13,17 +13,20 @@ import {
   encodeParamPayload,
   ParamSourceRef,
   resolveSourceValue,
+  type OpenParamWrite,
   type OpenVscode,
   type ParamGroupPayload,
   type ParamPayload,
   type ParamSourceValue,
 } from './model';
-import { getParamNodeOpenVscode, getParamNodeValue } from './injection';
+import { getParamNodeOpenVscode, getParamNodeOpenWrite, getParamNodeValue } from './injection';
 
 const SOCKET_TYPE = 'string';
 
 export interface ParamNodeOptions {
   readonly onOpenVscode?: OpenVscode;
+  /** 可选单键写回入口；未给出时走 paramNodes/injection 的 App 注入回调。 */
+  readonly onOpenWrite?: OpenParamWrite;
   /** 当前值由 App 订阅 ROS 后注入；未给出时走 paramNodes/injection 的解析器。 */
   readonly getValue?: (source: ParamSourceRef) => unknown;
   /** 消费节点绑定了哪些来源；按顺序展示。 */
@@ -32,6 +35,10 @@ export interface ParamNodeOptions {
 
 function openVscodeFor(options: ParamNodeOptions): OpenVscode {
   return (request) => (options.onOpenVscode ?? getParamNodeOpenVscode())(request);
+}
+
+function openWriteFor(options: ParamNodeOptions): OpenParamWrite {
+  return (request) => (options.onOpenWrite ?? getParamNodeOpenWrite())(request);
 }
 
 function currentValueOf(source: ParamSourceRef, getValue?: (source: ParamSourceRef) => unknown): string | number | boolean {
@@ -54,6 +61,7 @@ export class ParamValueNode extends ClassicPreset.Node {
   } as const;
   source: ParamSourceRef;
   readonly onOpenVscode: OpenVscode;
+  readonly onOpenWrite: OpenParamWrite;
   readonly getValue?: (source: ParamSourceRef) => unknown;
   readonly control: RosuiControl;
   restoredBinding?: ParamBinding;
@@ -63,6 +71,7 @@ export class ParamValueNode extends ClassicPreset.Node {
     super(ref.name || 'ParamValue');
     this.source = ref;
     this.onOpenVscode = openVscodeFor(options);
+    this.onOpenWrite = openWriteFor(options);
     this.getValue = options.getValue;
     const current = currentValueOf(this.source, this.getValue);
     if (typeof current === 'number') {
@@ -85,6 +94,15 @@ export class ParamValueNode extends ClassicPreset.Node {
 
   openInVscode(): void {
     this.onOpenVscode(this.source.openRequest());
+  }
+
+  openWrite(): void {
+    const current = this.currentValue();
+    this.onOpenWrite({
+      source: this.source,
+      expectedValue: current,
+      newValue: current,
+    });
   }
 
   private payload(): ParamPayload {
@@ -138,6 +156,7 @@ export class ParamGroupNode extends ClassicPreset.Node {
   group: string | null;
   sources: readonly ParamSourceRef[];
   readonly onOpenVscode: OpenVscode;
+  readonly onOpenWrite: OpenParamWrite;
   readonly getValue?: (source: ParamSourceRef) => unknown;
   restoredBinding?: ParamBinding;
 
@@ -148,6 +167,7 @@ export class ParamGroupNode extends ClassicPreset.Node {
       source instanceof ParamSourceRef ? source : new ParamSourceRef(source),
     );
     this.onOpenVscode = openVscodeFor(options);
+    this.onOpenWrite = openWriteFor(options);
     this.getValue = options.getValue;
     const socket = new ClassicPreset.Socket(SOCKET_TYPE);
     this.addInput(this.spec.inputKey, new ClassicPreset.Input(socket, this.spec.inputLabel));
@@ -156,6 +176,11 @@ export class ParamGroupNode extends ClassicPreset.Node {
 
   openInVscode(source: ParamSourceRef): void {
     this.onOpenVscode(source.openRequest());
+  }
+
+  openWrite(source: ParamSourceRef): void {
+    const current = this.valueFor(source);
+    this.onOpenWrite({ source, expectedValue: current, newValue: current });
   }
 
   valueFor(source: ParamSourceRef): string | number | boolean {
@@ -192,6 +217,7 @@ export class ParamGroupNode extends ClassicPreset.Node {
 export interface ParamConsumerData {
   readonly sources: readonly ParamSourceValue[];
   readonly onOpenVscode?: OpenVscode;
+  readonly onOpenWrite?: OpenParamWrite;
   readonly getValue?: (source: ParamSourceRef) => unknown;
 }
 
@@ -213,6 +239,7 @@ export function paramConsumerOf(node: ClassicPreset.Node): ParamConsumer | undef
 export class ParamConsumer {
   readonly sources: readonly ParamSourceRef[];
   readonly onOpenVscode: OpenVscode;
+  readonly onOpenWrite: OpenParamWrite;
   readonly getValue?: (source: ParamSourceRef) => unknown;
 
   constructor(data: ParamConsumerData) {
@@ -220,6 +247,7 @@ export class ParamConsumer {
       source instanceof ParamSourceRef ? source : new ParamSourceRef(source),
     );
     this.onOpenVscode = data.onOpenVscode ?? getParamNodeOpenVscode();
+    this.onOpenWrite = data.onOpenWrite ?? getParamNodeOpenWrite();
     this.getValue = data.getValue;
   }
 
@@ -229,5 +257,10 @@ export class ParamConsumer {
 
   openInVscode(source: ParamSourceRef): void {
     this.onOpenVscode(source.openRequest());
+  }
+
+  openWrite(source: ParamSourceRef): void {
+    const current = this.valueFor(source);
+    this.onOpenWrite({ source, expectedValue: current, newValue: current });
   }
 }

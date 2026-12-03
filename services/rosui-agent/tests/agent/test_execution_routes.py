@@ -1,0 +1,260 @@
+"""Protocol 2 execution planning, guards and process-group reclamation.
+
+All tests use temp directories and fake commands; no colcon/launch/sudo is run.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+try:
+    from _bootstrap import install  # noqa: E402
+except ImportError:  # pragma: no cover - root-level discovery only
+    from tests._bootstrap import install  # type: ignore[no-redef]
+
+install()
+
+from rosui_agent.api.execution_routes import (  # noqa: E402
+    EXECUTION_ROUTES,
+    handle_execution_request,
+)
+from rosui_agent.execution import ProcessRegistry  # noqa: E402
+from rosui_agent.execution import process as process_module  # noqa: E402
+
+
+class FakePopen:
+    """Stand-in for subprocess.Popen used by ProcessRegistry tests."""
+
+    def __init__(self, pid: int, terminated: bool = False) -> None:
+        self.pid = pid
+        self.returncode: int | None = None
+        self.killed = False
+        self.terminated = terminated
+        self.calls: list[tuple] = []
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self.returncode is None:
+            self.returncode = -15 if self.killed else 0
+        return self.returncode
+
+
+class ExecutionRouteTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.realpath(self.tmp.name)
+        self.options: dict[str, object] = {"allowedRoots": [self.root]}
+
+    def _plan(self, template: str, **extra: object) -> dict[str, object]:
+        body: dict[str, object] = {"workspaceRoot": self.root, "templateId": template}
+        body.update(extra)
+        return handle_execution_request("POST", "/api/execution/plan", body, options=self.options)
+
+    def test_routes_tuple_and_unknown_route(self) -> None:
+        self.assertEqual(
+            EXECUTION_ROUTES,
+            (
+                "POST /api/execution/plan",
+                "POST /api/execution/start",
+                "POST /api/execution/stop",
+                "GET /api/execution/processes",
+            ),
+        )
+        unknown = handle_execution_request("GET", "/api/execution/nope", None, options=self.options)
+        self.assertEqual(unknown["error"]["code"], "NOT_FOUND")
+
+    def test_plan_all_templates(self) -> None:
+        cases = {
+            "build": {
+                "argv": ["colcon", "build", "--base-paths", self.root],
+            },
+            "launch": {
+                "packageName": "demo_pkg",
+                "launchFile": "launch/demo.launch.py",
+                "argv": ["ros2", "launch", "demo_pkg", "launch/demo.launch.py"],
+            },
+            "node": {
+                "packageName": "demo_pkg",
+                "nodeName": "talker_node",
+                "argv": ["ros2", "run", "demo_pkg", "talker_node"],
+            },
+            "visualizer": {
+                "visualizer": "rviz",
+                "argv": ["rviz2"],
+            },
+        }
+        for template, expected in cases.items():
+            with self.subTest(template=template):
+                response = self._plan(template, **{k: v for k, v in expected.items() if k != "argv"})
+                self.assertTrue(response["ok"])
+                data = response["data"]
+                self.assertEqual(data["protocol"], 2)
+                self.assertEqual(data["templateId"], template)
+                self.assertEqual(data["argv"], expected["argv"])
+                self.assertEqual(data["cwd"], self.root)
+                self.assertIsInstance(data["env"], dict)
+                self.assertTrue(data["dryRun"])
+                self.assertIsInstance(data["warnings"], list)
+
+        gazebo = self._plan("visualizer", visualizer="gazebo")
+        self.assertEqual(gazebo["data"]["argv"], ["gazebo"])
+        self.assertTrue(any("world" in warning for warning in gazebo["data"]["warnings"]))
+
+    def test_plan_rejects_shell_meta_and_arbitrary_commands(self) -> None:
+        bad_launch = self._plan("launch", packageName="demo_pkg", launchFile="a; rm -rf /")
+        self.assertEqual(bad_launch["error"]["code"], "BAD_REQUEST")
+
+        absolute = self._plan("launch", packageName="demo_pkg", launchFile="/etc/passwd")
+        self.assertEqual(absolute["error"]["code"], "PATH_ESCAPE")
+
+        traversal = self._plan("launch", packageName="demo_pkg", launchFile="../evil.launch.py")
+        self.assertEqual(traversal["error"]["code"], "PATH_ESCAPE")
+
+        bad_template = self._plan("sudo", packageName="demo_pkg")
+        self.assertEqual(bad_template["error"]["code"], "BAD_REQUEST")
+
+        unknown_field = self._plan("build", command="rm -rf /")
+        self.assertEqual(unknown_field["error"]["code"], "BAD_REQUEST")
+
+        outside = handle_execution_request(
+            "POST",
+            "/api/execution/plan",
+            {"workspaceRoot": "/etc", "templateId": "build"},
+            options=self.options,
+        )
+        self.assertEqual(outside["error"]["code"], "ROOT_NOT_ALLOWED")
+
+    def test_start_default_dry_run_and_write_disabled(self) -> None:
+        base: dict[str, object] = {"workspaceRoot": self.root, "templateId": "build"}
+        dry = handle_execution_request("POST", "/api/execution/start", base, options=self.options)
+        self.assertTrue(dry["ok"])
+        self.assertTrue(dry["data"]["dryRun"])
+        self.assertEqual(dry["data"]["protocol"], 2)
+        self.assertNotIn("pid", dry["data"])
+
+        blocked = handle_execution_request(
+            "POST",
+            "/api/execution/start",
+            {**base, "dryRun": False},
+            options=self.options,
+        )
+        self.assertEqual(blocked["error"]["code"], "WRITE_DISABLED")
+        self.assertNotIn("data", blocked)
+
+        blocked_allow = handle_execution_request(
+            "POST",
+            "/api/execution/start",
+            {**base, "dryRun": False, "allowExecute": "yes"},
+            options=self.options,
+        )
+        self.assertEqual(blocked_allow["error"]["code"], "WRITE_DISABLED")
+
+    def test_start_real_execution_uses_popen_with_start_new_session(self) -> None:
+        fake = FakePopen(pid=4242)
+        calls: list[tuple[tuple, dict]] = []
+
+        def record_popen(*args: object, **kwargs: object) -> FakePopen:
+            calls.append((args, kwargs))
+            return fake
+
+        registry = ProcessRegistry(popen_factory=record_popen)
+        options = {**self.options, "processRegistry": registry}
+        with mock.patch.object(process_module, "read_starttime", return_value=1234):
+            started = handle_execution_request(
+                "POST",
+                "/api/execution/start",
+                {
+                    "workspaceRoot": self.root,
+                    "templateId": "build",
+                    "dryRun": False,
+                    "allowExecute": True,
+                },
+                options=options,
+            )
+        self.assertTrue(started["ok"])
+        data = started["data"]
+        self.assertEqual(data["protocol"], 2)
+        self.assertEqual(data["pid"], 4242)
+        self.assertEqual(data["argv"], ["colcon", "build", "--base-paths", self.root])
+        self.assertEqual(data["cwd"], self.root)
+        self.assertFalse(data["dryRun"])
+        self.assertIn("startedAt", data)
+
+        self.assertEqual(len(calls), 1)
+        args, kwargs = calls[0]
+        self.assertEqual(args, (["colcon", "build", "--base-paths", self.root],))
+        self.assertTrue(kwargs["start_new_session"])
+        self.assertTrue(kwargs["close_fds"])
+        self.assertNotIn("shell", kwargs)
+        self.assertIsInstance(kwargs["env"], dict)
+
+        processes = handle_execution_request("GET", "/api/execution/processes", None, options=options)
+        self.assertEqual(processes["data"]["protocol"], 2)
+        self.assertEqual(len(processes["data"]["processes"]), 1)
+        self.assertTrue(processes["data"]["processes"][0]["running"])
+        self.assertEqual(processes["data"]["processes"][0]["pid"], 4242)
+
+    def test_stop_and_starttime_guard(self) -> None:
+        fake = FakePopen(pid=4242)
+        registry = ProcessRegistry(popen_factory=lambda *a, **k: fake)
+        options = {**self.options, "processRegistry": registry}
+        with mock.patch.object(process_module, "read_starttime", return_value=1234):
+            started = handle_execution_request(
+                "POST",
+                "/api/execution/start",
+                {
+                    "workspaceRoot": self.root,
+                    "templateId": "build",
+                    "dryRun": False,
+                    "allowExecute": True,
+                },
+                options=options,
+            )
+        process_id = started["data"]["processId"]
+
+        with mock.patch.object(process_module, "read_starttime", return_value=9999), mock.patch.object(
+            registry, "_signal_group"
+        ) as signal_group:
+            reused = handle_execution_request(
+                "POST", "/api/execution/stop", {"processId": process_id}, options=options
+            )
+        self.assertFalse(reused["data"]["stopped"])
+        signal_group.assert_not_called()
+
+        def matching_starttime(pid: int) -> int:
+            return 1234
+
+        with mock.patch.object(process_module, "read_starttime", side_effect=matching_starttime), mock.patch.object(
+            registry, "_signal_group"
+        ) as signal_group:
+            stopped = handle_execution_request(
+                "POST", "/api/execution/stop", {"processId": process_id}, options=options
+            )
+        self.assertTrue(stopped["data"]["stopped"])
+        self.assertEqual(stopped["data"]["protocol"], 2)
+        signal_group.assert_called_once_with(4242, signal.SIGTERM)
+
+        missing = handle_execution_request(
+            "POST", "/api/execution/stop", {"processId": "missing"}, options=options
+        )
+        self.assertEqual(missing["error"]["code"], "NOT_FOUND")
+
+    def test_read_starttime_parses_proc_stat(self) -> None:
+        stat = "4242 (demo proc) S 1 1 1 0 -1 0 0 0 0 0 0 1234 10 20 0 0 0 0 7777\n"
+        with mock.patch("builtins.open", mock.mock_open(read_data=stat)):
+            self.assertEqual(process_module.read_starttime(4242), 7777)
+        with mock.patch("builtins.open", side_effect=OSError("missing")):
+            self.assertIsNone(process_module.read_starttime(4242))
+
+
+if __name__ == "__main__":
+    unittest.main()

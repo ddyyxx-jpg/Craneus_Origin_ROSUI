@@ -101,6 +101,15 @@ export interface OpenVscodeRequest {
 
 export type OpenVscode = (request: OpenVscodeRequest) => void;
 
+/** M2 S3：单键写回入口由宿主/App 注入，节点层只持有回调，不做 IO。 */
+export interface ParamWriteRequest {
+  readonly source: ParamSourceRef;
+  readonly expectedValue: ParamSourceJsonValue;
+  readonly newValue: ParamSourceJsonValue;
+}
+
+export type OpenParamWrite = (request: ParamWriteRequest) => void;
+
 export interface ParamGroupEntry {
   readonly group: string | null;
   readonly sources: readonly ParamSourceRef[];

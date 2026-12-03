@@ -23,7 +23,7 @@ describe('SettingsPanel', () => {
     expect(html).not.toContain('data-testid="settings-watcher-enabled" checked');
   });
 
-  it('normalizes watched intervals through the shared clamp', async () => {
+  it('normalizes typed intervals at save time through the shared clamp', async () => {
     const { clampWatcherInterval } = await import('./store');
     expect(clampWatcherInterval(1)).toBe(300);
     expect(clampWatcherInterval(99999)).toBe(5000);

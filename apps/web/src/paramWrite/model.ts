@@ -34,12 +34,14 @@ export function parseNewValue(
   raw: string,
   kind: Exclude<ParamWriteInputKind, 'readonly'>,
   fallback: ParamJsonValue,
+  valueType?: ParamSourceRef['valueType'],
 ): ParamJsonValue {
   if (kind === 'boolean') return raw === 'true';
   if (kind === 'number') {
     const parsed = Number(raw);
-    if (raw.trim() !== '' && Number.isFinite(parsed)) return parsed;
-    return fallback;
+    if (raw.trim() === '' || !Number.isFinite(parsed)) return fallback;
+    if (valueType === 'integer' && !Number.isInteger(parsed)) return fallback;
+    return parsed;
   }
   return raw;
 }

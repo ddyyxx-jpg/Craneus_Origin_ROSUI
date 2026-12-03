@@ -177,6 +177,22 @@ export function capabilities(
   };
 }
 
+export function processExited(
+  snapshot: RunSnapshot,
+  processes: readonly ProcessInfo[],
+): Partial<RunSnapshot> | null {
+  if (snapshot.phase !== 'running' || !snapshot.process) return null;
+  const current = processes.find((item) => item.processId === snapshot.process?.processId);
+  if (current?.running) return null;
+  return {
+    phase: 'idle',
+    process: null,
+    output: appendOutput(snapshot.output, [
+      `process ${snapshot.process.processId} exited exitCode=${String(current?.exitCode ?? null)}`,
+    ]),
+  };
+}
+
 export function appendOutput(previous: string, lines: string[]): string {
   const next = [...previous.split('\n').filter((line) => line.length > 0), ...lines];
   return next.slice(-200).join('\n');

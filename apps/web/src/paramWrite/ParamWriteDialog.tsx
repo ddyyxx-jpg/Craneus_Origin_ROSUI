@@ -100,9 +100,13 @@ export function ParamWriteDialog({
     }
   }
 
+  let applying = false;
+
   async function handleApply(): Promise<void> {
+    if (applying || state.phase === 'applying') return;
     const confirmed = state.items.filter((item) => item.confirmed && item.status === 'previewed');
     if (confirmed.length === 0) return;
+    applying = true;
     setState((current) => ({ ...current, phase: 'applying', error: null }));
     try {
       const next = await applyConfirmed(client, state, settings);
@@ -120,6 +124,8 @@ export function ParamWriteDialog({
         error: exceptionMessage(error, '写回失败'),
         fileUnchanged: true,
       }));
+    } finally {
+      applying = false;
     }
   }
 
@@ -156,7 +162,8 @@ export function ParamWriteDialog({
   }
 
   const selectedCount = state.items.filter((item) => item.confirmed && item.status === 'previewed').length;
-  const disabledWrite = state.phase === 'idle' || !state.items.some((item) => item.preview);
+  const inFlight = state.phase === 'previewing' || state.phase === 'applying';
+  const disabledWrite = state.phase === 'idle' || !state.items.some((item) => item.preview) || inFlight;
 
   return (
     <div className="param-write-dialog" data-testid="param-write-dialog" role="dialog" aria-label="参数写回">
@@ -167,11 +174,16 @@ export function ParamWriteDialog({
       <p className="param-write-note">
         预览与逐项确认；未勾选的条目不会写回。写回失败时该文件保持未改动。
       </p>
+      {state.phase === 'applied' ? (
+        <div className="param-write-restart-note" data-testid="param-write-restart-note" role="status">
+          成功提示：运行中节点需重启/重载才生效。
+        </div>
+      ) : null}
       <div className="param-write-actions">
         <button
           type="button"
           data-testid="param-write-preview"
-          disabled={state.phase === 'previewing' || state.phase === 'applying'}
+          disabled={inFlight}
           onClick={() => void startPreview()}
         >
           预览差异
@@ -179,7 +191,7 @@ export function ParamWriteDialog({
         <button
           type="button"
           data-testid="param-write-apply"
-          disabled={disabledWrite || state.phase === 'applying' || selectedCount === 0}
+          disabled={disabledWrite || selectedCount === 0}
           onClick={() => void handleApply()}
         >
           写回 {selectedCount} 项
@@ -213,7 +225,8 @@ export function ParamWriteDialog({
                 <span data-testid="param-write-before">当前值：{formatJson(item.expectedValue)}</span>
                 {(() => {
                   const index = state.items.findIndex((candidate) => candidate.key === item.key);
-                  const kind = paramWriteInputKind(entries[index]?.source.valueType ?? 'unknown');
+                  const valueType = entries[index]?.source.valueType ?? 'unknown';
+                  const kind = paramWriteInputKind(valueType);
                   if (kind === 'readonly') {
                     return (
                       <span data-testid="param-write-after">
@@ -245,7 +258,7 @@ export function ParamWriteDialog({
                         data-testid="param-write-new-value"
                         value={typeof item.newValue === 'number' || typeof item.newValue === 'string' ? String(item.newValue) : ''}
                         onChange={(event) =>
-                          resetItemAfterEdit(item.key, parseNewValue(event.target.value, kind, item.newValue))
+                          resetItemAfterEdit(item.key, parseNewValue(event.target.value, kind, item.newValue, valueType))
                         }
                       />
                       <span data-testid="param-write-after" hidden>{formatJson(item.newValue)}</span>
@@ -282,7 +295,7 @@ export function ParamWriteDialog({
                       type="checkbox"
                       data-testid="param-write-confirm"
                       checked={item.confirmed}
-                      disabled={item.status !== 'previewed' || !settings.allowProductionWrite}
+                      disabled={inFlight || item.status !== 'previewed' || !settings.allowProductionWrite}
                       onChange={(event) => toggleConfirmed(item.key, event.target.checked)}
                     />
                     确认写回该键

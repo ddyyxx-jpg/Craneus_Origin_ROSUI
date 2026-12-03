@@ -75,7 +75,7 @@ interface FakeClient {
   readonly calls: number;
 }
 
-function fakeClient(values: number[]): FakeClient {
+function fakeClient(values: (number | null)[]): FakeClient {
   const queue = [...values];
   let calls = 0;
   return {
@@ -84,9 +84,9 @@ function fakeClient(values: number[]): FakeClient {
     },
     client: {
       scanWorkspace: () => {
-        const value = queue.shift() ?? queue[0] ?? 0;
+        const value = queue.shift() ?? null;
         calls += 1;
-        return Promise.resolve(scanEnvelope(value));
+        return Promise.resolve(value === null ? scanEnvelope(0) : scanEnvelope(value));
       },
     },
   };
@@ -134,6 +134,42 @@ describe('useParamWatcher', () => {
     await vi.advanceTimersByTimeAsync(PARAM_WATCHER_DEBOUNCE_MS);
     expect(onSnapshot).toHaveBeenCalledTimes(1);
     expect(onSnapshot.mock.calls[0]?.[0].paramSources[0]?.value).toBe(2);
+  });
+
+  it('keeps polling after consecutive changes and never stalls on a debounced callback', async () => {
+    vi.useFakeTimers();
+    const fake = fakeClient([1, 2, 3, 4, null]);
+    const onSnapshot = vi.fn();
+    useParamWatcher({
+      enabled: true,
+      intervalMs: 1000,
+      root: '/tmp/ws',
+      workspaceId: 'ws-1',
+      client: fake.client,
+      onSnapshot,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fake.calls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fake.calls).toBe(2);
+    expect(onSnapshot).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(PARAM_WATCHER_DEBOUNCE_MS);
+    expect(onSnapshot).toHaveBeenCalledTimes(1);
+    expect(onSnapshot.mock.calls[0]?.[0].paramSources[0]?.value).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fake.calls).toBe(3);
+    await vi.advanceTimersByTimeAsync(PARAM_WATCHER_DEBOUNCE_MS);
+    expect(onSnapshot).toHaveBeenCalledTimes(2);
+    expect(onSnapshot.mock.calls[1]?.[0].paramSources[0]?.value).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fake.calls).toBe(4);
+    await vi.advanceTimersByTimeAsync(PARAM_WATCHER_DEBOUNCE_MS);
+    expect(onSnapshot).toHaveBeenCalledTimes(3);
+    expect(onSnapshot.mock.calls[2]?.[0].paramSources[0]?.value).toBe(4);
   });
 
   it('does not scan when disabled and stops polling after cleanup', async () => {

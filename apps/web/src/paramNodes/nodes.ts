@@ -100,7 +100,7 @@ export class ParamValueNode extends ClassicPreset.Node {
     const current = this.currentValue();
     this.onOpenWrite({
       source: this.source,
-      expectedValue: current,
+      expectedValue: this.source.value,
       newValue: current,
     });
   }
@@ -180,7 +180,7 @@ export class ParamGroupNode extends ClassicPreset.Node {
 
   openWrite(source: ParamSourceRef): void {
     const current = this.valueFor(source);
-    this.onOpenWrite({ source, expectedValue: current, newValue: current });
+    this.onOpenWrite({ source, expectedValue: source.value, newValue: current });
   }
 
   valueFor(source: ParamSourceRef): string | number | boolean {
@@ -261,6 +261,6 @@ export class ParamConsumer {
 
   openWrite(source: ParamSourceRef): void {
     const current = this.valueFor(source);
-    this.onOpenWrite({ source, expectedValue: current, newValue: current });
+    this.onOpenWrite({ source, expectedValue: source.value, newValue: current });
   }
 }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from typing import Any
 
 from ..security import AgentError, canonical_path, check_relative_path
@@ -67,6 +68,7 @@ def plan_execution(
             argv = ["gazebo"]
             warnings.append("gazebo is started without a world; supply a world through the launch template")
 
+    argv = _resolve_executable(argv, warnings)
     env = _plan_env(root)
     return {
         "protocol": 2,
@@ -77,6 +79,22 @@ def plan_execution(
         "dryRun": True,
         "warnings": warnings,
     }
+
+
+def _resolve_executable(argv: list[str], warnings: list[str]) -> list[str]:
+    """Resolve known ROS executables to absolute paths, warning when absent."""
+    if not argv:
+        return argv
+    resolved = list(argv)
+    command = resolved[0]
+    if command not in {"colcon", "ros2", "rviz2", "gazebo"}:
+        return resolved
+    found = shutil.which(command)
+    if found:
+        resolved[0] = found
+    else:
+        warnings.append(f"{command} not found on PATH")
+    return resolved
 
 
 def _workspace_root(value: Any, allowed_roots: Any) -> str:

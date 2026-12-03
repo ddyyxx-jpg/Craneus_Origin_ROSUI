@@ -5,11 +5,19 @@ import type { ApiEnvelope } from '../services/agentClient';
 import type {
   ListProcessesData,
   PlanExecutionData,
+  ProcessInfo,
   StartExecutionData,
   StopExecutionData,
 } from '../services/m2Client';
 import { DEFAULT_M2_SETTINGS, type M2Settings } from '../settings';
-import { RUN_TEMPLATES, RUN_VISUALIZERS } from './model';
+import {
+  appendOutput,
+  INITIAL_RUN_SNAPSHOT,
+  processExited,
+  RUN_TEMPLATES,
+  RUN_VISUALIZERS,
+  startedView,
+} from './model';
 import { RunPanel } from './RunPanel';
 
 const root = '/home/ddyyxx/ros2_ws';
@@ -22,6 +30,16 @@ const planData: PlanExecutionData = {
   env: {},
   dryRun: true,
   warnings: ['build writes build/install/log under the workspace root'],
+};
+const startedData: Extract<StartExecutionData, { dryRun: false }> = {
+  protocol: 2,
+  templateId: 'build',
+  argv: ['colcon', 'build', '--base-paths', root],
+  cwd: root,
+  dryRun: false,
+  processId: 'p-1',
+  pid: 40123,
+  startedAt: '2026-12-03T00:00:00Z',
 };
 
 function client(overrides: Partial<Parameters<typeof RunPanel>[0]['client']> = {}) {
@@ -92,5 +110,28 @@ describe('RunPanel', () => {
   it('exposes the frozen visualizer choices in the model', () => {
     expect(RUN_TEMPLATES).toHaveLength(4);
     expect(RUN_VISUALIZERS.map((item) => item.id)).toEqual(['rviz', 'gazebo']);
+  });
+
+  it('returns to idle and records exitCode when the polled process is no longer running', () => {
+    const running = processExited(
+      { ...INITIAL_RUN_SNAPSHOT, phase: 'running', process: startedView(startedData) },
+      [{ ...startedData, running: true, exitCode: null }],
+    );
+    expect(running).toBeNull();
+
+    const exited = processExited(
+      {
+        ...INITIAL_RUN_SNAPSHOT,
+        phase: 'running',
+        process: startedView(startedData),
+        output: appendOutput('', ['process p-1 started']),
+      },
+      [{ ...startedData, running: false, exitCode: 7 } satisfies ProcessInfo],
+    );
+    expect(exited).toEqual({
+      phase: 'idle',
+      process: null,
+      output: 'process p-1 started\nprocess p-1 exited exitCode=7',
+    });
   });
 });

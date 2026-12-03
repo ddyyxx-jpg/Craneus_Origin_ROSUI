@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,7 @@ from rosui_agent.param_write import (  # noqa: E402
     rewrite_yaml_key,
 )
 from rosui_agent.security import AgentError  # noqa: E402
+from rosui_agent.sidecar.atomic import atomic_write_bytes  # noqa: E402
 
 
 BASIC_YAML = (
@@ -135,6 +137,102 @@ class YamlRewriteTest(unittest.TestCase):
             documents = list(yaml.safe_load_all(rewritten))
             self.assertEqual(len(documents), 1)
             self.assertIs(documents[0]["controller_server"]["ros__parameters"]["enabled"], False)
+
+    def test_crlf_file_keeps_line_endings_and_rejects_mixed(self) -> None:
+        crlf_text = BASIC_YAML.replace("\n", "\r\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RewriteFixture(tmp, crlf_text)
+            ref = fixture.ref("controller_server.ros__parameters.follow_path")
+            preview = preview_yaml_key_rewrite(ref, 0.65, 0.75)
+            self.assertNotIn("\n", preview.after.replace("\r\n", ""))
+            self.assertIn("    follow_path: 0.75\r\n", preview.after)
+            self.assertTrue(preview.unifiedDiff.endswith("\r\n"))
+
+            result = rewrite_yaml_key(
+                ref,
+                0.65,
+                0.75,
+                targetRoot=tmp,
+                backupDir=fixture.backup_dir,
+            )
+            written = Path(fixture.path).read_bytes()
+            self.assertEqual(written, preview.after.encode("utf-8"))
+            self.assertNotIn(b"\n", written.replace(b"\r\n", b""))
+            self.assertTrue(result.wouldWrite)
+            self.assertEqual(len(list(yaml.safe_load_all(written.decode("utf-8")))), 1)
+
+        mixed_text = crlf_text.replace("    enabled: true\r\n", "    enabled: true\n")
+        with tempfile.TemporaryDirectory() as tmp, self.subTest("mixed"):
+            fixture = RewriteFixture(tmp, mixed_text)
+            ref = fixture.ref("controller_server.ros__parameters.follow_path")
+            with self.assertRaises(AgentError) as ctx:
+                preview_yaml_key_rewrite(ref, 0.65, 0.75)
+            self.assertEqual(ctx.exception.code, "BAD_REQUEST")
+            self.assertEqual(
+                Path(fixture.path).read_bytes(), mixed_text.encode("utf-8")
+            )
+
+    def test_atomic_write_preserves_existing_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "params.yaml")
+            backup_dir = os.path.join(tmp, "backups")
+            os.makedirs(backup_dir, exist_ok=True)
+            Path(target).write_bytes(BASIC_YAML.encode("utf-8"))
+            os.chmod(target, 0o640)
+            atomic_write_bytes(
+                target, BASIC_YAML.replace("0.65", "0.75").encode("utf-8"),
+                backup_dir=backup_dir,
+                allowed_root=tmp,
+            )
+            self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o640)
+
+    def test_unknown_yaml_tag_is_bad_request_without_write(self) -> None:
+        tagged_text = "node:\n  gain: !foo bar\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RewriteFixture(tmp, tagged_text)
+            ref = fixture.ref("node.gain")
+            with self.assertRaises(AgentError) as ctx:
+                rewrite_yaml_key(
+                    ref,
+                    "bar",
+                    "baz",
+                    targetRoot=tmp,
+                    backupDir=fixture.backup_dir,
+                )
+            self.assertEqual(ctx.exception.code, "BAD_REQUEST")
+            self.assertEqual(
+                Path(fixture.path).read_bytes(), tagged_text.encode("utf-8")
+            )
+
+    def test_new_value_type_must_match_current_scalar(self) -> None:
+        text = (
+            "node:\n"
+            "  gain: 1\n"
+            "  ratio: 1.5\n"
+            "  enabled: true\n"
+            "  name: 'abc'\n"
+            "  values: ['a', 'b']\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = RewriteFixture(tmp, text)
+            cases = (
+                ("node.gain", 1.5),
+                ("node.ratio", "2"),
+                ("node.enabled", 1),
+                ("node.name", 1),
+                ("node.values", "x"),
+            )
+            for key_path, new_value in cases:
+                with self.subTest(key_path=key_path), self.assertRaises(AgentError) as ctx:
+                    preview_yaml_key_rewrite(
+                        fixture.ref(key_path), fixture.ref(key_path).value, new_value
+                    )
+                self.assertEqual(ctx.exception.code, "BAD_REQUEST")
+            preview = preview_yaml_key_rewrite(fixture.ref("node.ratio"), 1.5, 2)
+            self.assertIn("ratio: 2", preview.after)
+            self.assertEqual(
+                Path(fixture.path).read_bytes(), text.encode("utf-8")
+            )
 
     def test_non_finite_float_new_value_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -39,6 +39,7 @@ export function useParamWatcher(options: UseParamWatcherOptions): void {
     const debounceMs = Math.min(Math.max(Math.floor(intervalMs / 4), 200), 300);
     let disposed = false;
     let inFlight = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let signature: string | null = null;
 
@@ -80,8 +81,8 @@ export function useParamWatcher(options: UseParamWatcherOptions): void {
     const schedule = (): void => {
       if (disposed) return;
       void scan();
-      debounceTimer = setTimeout(() => {
-        debounceTimer = null;
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
         schedule();
       }, intervalMs);
     };
@@ -89,6 +90,7 @@ export function useParamWatcher(options: UseParamWatcherOptions): void {
     schedule();
     return () => {
       disposed = true;
+      if (pollTimer !== null) clearTimeout(pollTimer);
       clearDebounce();
     };
   }, [options.enabled, options.intervalMs, options.root, options.workspaceId, options.client, options.onSnapshot]);

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import signal
+import shutil
 import sys
 import tempfile
 import unittest
@@ -92,22 +93,40 @@ class ExecutionRouteTest(unittest.TestCase):
                 "argv": ["rviz2"],
             },
         }
-        for template, expected in cases.items():
-            with self.subTest(template=template):
-                response = self._plan(template, **{k: v for k, v in expected.items() if k != "argv"})
-                self.assertTrue(response["ok"])
-                data = response["data"]
-                self.assertEqual(data["protocol"], 2)
-                self.assertEqual(data["templateId"], template)
-                self.assertEqual(data["argv"], expected["argv"])
-                self.assertEqual(data["cwd"], self.root)
-                self.assertIsInstance(data["env"], dict)
-                self.assertTrue(data["dryRun"])
-                self.assertIsInstance(data["warnings"], list)
+        resolved = {
+            "colcon": "/opt/ros/bin/colcon",
+            "ros2": "/opt/ros/bin/ros2",
+            "rviz2": "/opt/ros/bin/rviz2",
+            "gazebo": "/usr/bin/gazebo",
+        }
+        with mock.patch.object(shutil, "which", side_effect=lambda name: resolved[name]):
+            for template, expected in cases.items():
+                with self.subTest(template=template):
+                    response = self._plan(template, **{k: v for k, v in expected.items() if k != "argv"})
+                    self.assertTrue(response["ok"])
+                    data = response["data"]
+                    expected_argv = list(expected["argv"])
+                    expected_argv[0] = resolved[expected_argv[0]]
+                    self.assertEqual(data["protocol"], 2)
+                    self.assertEqual(data["templateId"], template)
+                    self.assertEqual(data["argv"], expected_argv)
+                    self.assertEqual(data["cwd"], self.root)
+                    self.assertIsInstance(data["env"], dict)
+                    self.assertTrue(data["dryRun"])
+                    self.assertIsInstance(data["warnings"], list)
 
-        gazebo = self._plan("visualizer", visualizer="gazebo")
-        self.assertEqual(gazebo["data"]["argv"], ["gazebo"])
+            gazebo = self._plan("visualizer", visualizer="gazebo")
+            self.assertEqual(gazebo["data"]["argv"][0], resolved["gazebo"])
         self.assertTrue(any("world" in warning for warning in gazebo["data"]["warnings"]))
+
+    def test_plan_resolves_missing_executable_with_warning(self) -> None:
+        with mock.patch.object(shutil, "which", return_value=None):
+            build = self._plan("build")
+            visual = self._plan("visualizer", visualizer="gazebo")
+        self.assertEqual(build["data"]["argv"], ["colcon", "build", "--base-paths", self.root])
+        self.assertTrue(any("colcon not found on PATH" in w for w in build["data"]["warnings"]))
+        self.assertEqual(visual["data"]["argv"], ["gazebo"])
+        self.assertTrue(any("gazebo not found on PATH" in w for w in visual["data"]["warnings"]))
 
     def test_plan_rejects_shell_meta_and_arbitrary_commands(self) -> None:
         bad_launch = self._plan("launch", packageName="demo_pkg", launchFile="a; rm -rf /")
@@ -168,7 +187,19 @@ class ExecutionRouteTest(unittest.TestCase):
 
         registry = ProcessRegistry(popen_factory=record_popen)
         options = {**self.options, "processRegistry": registry}
-        with mock.patch.object(process_module, "read_starttime", return_value=1234):
+        injected = {
+            "LD_PRELOAD": "/tmp/evil.so",
+            "PYTHONPATH": "/tmp/evil",
+            "PYTHONHOME": "/tmp/evil-home",
+            "ROS_LOG_DIR": "/tmp/inherited-ros-log",
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/home/test",
+        }
+        with (
+            mock.patch.object(shutil, "which", return_value=None),
+            mock.patch.dict(os.environ, injected, clear=False),
+            mock.patch.object(process_module, "read_starttime", return_value=1234),
+        ):
             started = handle_execution_request(
                 "POST",
                 "/api/execution/start",
@@ -195,7 +226,14 @@ class ExecutionRouteTest(unittest.TestCase):
         self.assertTrue(kwargs["start_new_session"])
         self.assertTrue(kwargs["close_fds"])
         self.assertNotIn("shell", kwargs)
-        self.assertIsInstance(kwargs["env"], dict)
+        child_env = kwargs["env"]
+        self.assertIsInstance(child_env, dict)
+        for secret in ("LD_PRELOAD", "PYTHONPATH", "PYTHONHOME"):
+            self.assertNotIn(secret, child_env)
+        self.assertEqual(child_env["PATH"], injected["PATH"])
+        self.assertEqual(child_env["HOME"], injected["HOME"])
+        self.assertEqual(child_env["ROSUI_WORKSPACE_ROOT"], self.root)
+        self.assertEqual(child_env["PYTHONUNBUFFERED"], "1")
 
         processes = handle_execution_request("GET", "/api/execution/processes", None, options=options)
         self.assertEqual(processes["data"]["protocol"], 2)
@@ -207,7 +245,10 @@ class ExecutionRouteTest(unittest.TestCase):
         fake = FakePopen(pid=4242)
         registry = ProcessRegistry(popen_factory=lambda *a, **k: fake)
         options = {**self.options, "processRegistry": registry}
-        with mock.patch.object(process_module, "read_starttime", return_value=1234):
+        with (
+            mock.patch.object(shutil, "which", return_value=None),
+            mock.patch.object(process_module, "read_starttime", return_value=1234),
+        ):
             started = handle_execution_request(
                 "POST",
                 "/api/execution/start",
@@ -247,6 +288,31 @@ class ExecutionRouteTest(unittest.TestCase):
             "POST", "/api/execution/stop", {"processId": "missing"}, options=options
         )
         self.assertEqual(missing["error"]["code"], "NOT_FOUND")
+
+    def test_duplicate_and_capacity_start_are_rejected(self) -> None:
+        registry = ProcessRegistry(popen_factory=lambda *a, **k: FakePopen(pid=4242), max_running=1)
+        options = {**self.options, "processRegistry": registry}
+        request = {
+            "workspaceRoot": self.root,
+            "templateId": "build",
+            "dryRun": False,
+            "allowExecute": True,
+        }
+        with (
+            mock.patch.object(shutil, "which", return_value=None),
+            mock.patch.object(process_module, "read_starttime", return_value=1234),
+        ):
+            first = handle_execution_request("POST", "/api/execution/start", request, options=options)
+            duplicate = handle_execution_request("POST", "/api/execution/start", request, options=options)
+            capacity = handle_execution_request(
+                "POST",
+                "/api/execution/start",
+                {**request, "templateId": "visualizer", "visualizer": "rviz"},
+                options=options,
+            )
+        self.assertTrue(first["ok"])
+        self.assertEqual(duplicate["error"]["code"], "WRITE_DISABLED")
+        self.assertEqual(capacity["error"]["code"], "WRITE_DISABLED")
 
     def test_read_starttime_parses_proc_stat(self) -> None:
         stat = "4242 (demo proc) S 1 1 1 0 -1 0 0 0 0 0 0 1234 10 20 0 0 0 0 7777\n"

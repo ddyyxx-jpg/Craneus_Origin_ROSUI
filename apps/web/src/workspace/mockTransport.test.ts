@@ -23,6 +23,27 @@ describe('mockTransport M2 routes', () => {
     expect(preview.ok && preview.data.protocol).toBe(2);
     expect(preview.ok && preview.data.wouldWrite).toBe(true);
     expect(preview.ok && preview.data.line).toBe(source.line);
+    expect(preview.ok && preview.data.before).toContain(': ');
+    expect(preview.ok && preview.data.after).toContain('2.5');
+
+    const badExpected = await m2.previewParamWrite({
+      sourceId: source.sourceId,
+      filePath: source.filePath,
+      keyPath: source.keyPath,
+      expectedValue: source.value === 1.25 ? 2.25 : 1.25,
+      newValue: 2.5,
+    });
+    expect(badExpected.ok).toBe(false);
+    if (!badExpected.ok) expect(badExpected.error.code).toBe('BAD_REQUEST');
+
+    const badType = await m2.previewParamWrite({
+      sourceId: source.sourceId,
+      filePath: source.filePath,
+      keyPath: source.keyPath,
+      expectedValue: source.value,
+      newValue: { nested: 2.5 },
+    });
+    expect(badType.ok).toBe(true);
 
     const dryWrite = await m2.writeParam({
       sourceId: source.sourceId,
@@ -121,6 +142,9 @@ describe('mockTransport M2 routes', () => {
 
     const stopped = await m2.listProcesses();
     expect(stopped.ok && stopped.data.processes[0]?.running).toBe(false);
+
+    const repeatStop = await m2.stopExecution({ processId });
+    expect(repeatStop.ok && repeatStop.data.stopped).toBe(false);
   });
 
   it('applies a one-shot forced error from window.__rosuiM2NextError', async () => {

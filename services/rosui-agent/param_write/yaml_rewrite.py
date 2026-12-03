@@ -68,6 +68,7 @@ class _LocatedKey:
     key: yaml.nodes.ScalarNode
     value: yaml.nodes.Node
     stack: tuple[str, ...]
+    newline: str = "\n"
 
 
 def preview_yaml_key_rewrite(
@@ -82,7 +83,9 @@ def preview_yaml_key_rewrite(
     _require_expected(located.value, expectedValue, ref)
     if ref.valueType in {"nested", "unknown"} or isinstance(located.value, yaml.nodes.MappingNode):
         raise AgentError("BAD_REQUEST", "nested YAML maps are not writable")
-    new_text = _render_value(newValue, located.value)
+    current_value = _construct_scalar_or_array(located.value)
+    _require_new_value_type(newValue, current_value)
+    new_text = _render_value(newValue, located.value, current_value)
 
     lines = list(located.lines)
     original_line = lines[located.line - 1]
@@ -90,8 +93,11 @@ def preview_yaml_key_rewrite(
     value_end = located.value.end_mark.column
     rewritten_line = original_line[:value_start] + new_text + original_line[value_end:]
     lines[located.line - 1] = rewritten_line
-    after = "\n".join(lines)
-    if located.text.endswith("\n"):
+    line_separator = "\r\n" if located.newline == "\r\n" else "\n"
+    after = line_separator.join(lines)
+    if located.text.endswith("\r\n"):
+        after += "\r\n"
+    elif located.text.endswith("\n"):
         after += "\n"
     diff = "".join(
         difflib.unified_diff(
@@ -202,6 +208,12 @@ def _locate(ref: ParamSourceRef, text: str | None) -> _LocatedKey:
     if len(text.encode("utf-8")) > _MAX_YAML_BYTES or text.count("\n") > _MAX_YAML_LINES:
         raise AgentError("BAD_REQUEST", "YAML file is too large to rewrite")
 
+    has_crlf = "\r\n" in text
+    has_bare_lf = "\n" in text.replace("\r\n", "")
+    if has_crlf and has_bare_lf:
+        raise AgentError("BAD_REQUEST", "mixed line endings are not writable")
+    newline = "\r\n" if has_crlf else "\n"
+
     lines = text.splitlines()
     if ref.line > len(lines):
         raise AgentError("NOT_FOUND", "source line is outside the YAML document")
@@ -233,6 +245,7 @@ def _locate(ref: ParamSourceRef, text: str | None) -> _LocatedKey:
                             key=key,
                             value=value,
                             stack=next_stack,
+                            newline=newline,
                         )
                     )
                 walk(value, next_stack)
@@ -344,17 +357,41 @@ def _construct_scalar_or_array(node: yaml.nodes.Node) -> Any:
             raise AgentError("BAD_REQUEST", "multiline YAML scalars are not writable")
         if node.start_mark.line != node.end_mark.line:
             raise AgentError("BAD_REQUEST", "multiline YAML scalars are not writable")
-        return yaml.safe_load(yaml.serialize(node, Dumper=yaml.SafeDumper))
+        try:
+            return yaml.safe_load(yaml.serialize(node, Dumper=yaml.SafeDumper))
+        except yaml.YAMLError:
+            raise AgentError("BAD_REQUEST", "invalid YAML document")
     if isinstance(node, yaml.nodes.SequenceNode):
         if node.flow_style is not True:
             raise AgentError("BAD_REQUEST", "block YAML sequences are not writable")
         if node.start_mark.line != node.end_mark.line:
             raise AgentError("BAD_REQUEST", "multiline YAML arrays are not writable")
-        result = yaml.safe_load(yaml.serialize(node, Dumper=yaml.SafeDumper))
+        try:
+            result = yaml.safe_load(yaml.serialize(node, Dumper=yaml.SafeDumper))
+        except yaml.YAMLError:
+            raise AgentError("BAD_REQUEST", "invalid YAML document")
         if isinstance(result, list):
             return result
         raise AgentError("BAD_REQUEST", "unsupported YAML array")
     raise AgentError("BAD_REQUEST", "nested YAML maps are not writable")
+
+
+def _require_new_value_type(new_value: Any, current: Any) -> None:
+    """Require the new scalar type to stay compatible with the current scalar."""
+    if isinstance(current, bool):
+        valid = isinstance(new_value, bool)
+    elif isinstance(current, int):
+        valid = isinstance(new_value, int) and not isinstance(new_value, bool)
+    elif isinstance(current, float):
+        valid = isinstance(new_value, (int, float)) and not isinstance(new_value, bool)
+    elif isinstance(current, str):
+        valid = isinstance(new_value, str)
+    elif isinstance(current, list):
+        valid = isinstance(new_value, list)
+    else:
+        valid = False
+    if not valid:
+        raise AgentError("BAD_REQUEST", "newValue type does not match the current YAML value")
 
 
 def _strict_equal(current: Any, expected: Any) -> bool:
@@ -369,10 +406,12 @@ def _strict_equal(current: Any, expected: Any) -> bool:
     return type(current) is type(expected) and current == expected
 
 
-def _render_value(value: Any, current_node: yaml.nodes.Node) -> str:
+def _render_value(value: Any, current_node: yaml.nodes.Node, current: Any = None) -> str:
     if isinstance(value, bool):
         return str(value).lower()
     if isinstance(value, int) and not isinstance(value, bool):
+        if isinstance(current, float):
+            return repr(float(value))
         return str(value)
     if isinstance(value, float):
         if not math.isfinite(value):

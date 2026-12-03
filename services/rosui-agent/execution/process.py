@@ -20,6 +20,22 @@ from ..security import AgentError, canonical_path
 
 PopenFactory = Callable[..., subprocess.Popen[bytes]]
 
+# Explicit inheritance allowlist.  Anything not listed here (notably
+# LD_PRELOAD, PYTHONPATH and PYTHONHOME) never reaches a child process.
+CHILD_ENV_ALLOWLIST = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "ROS_LOG_DIR",
+    "ROS_DOMAIN_ID",
+    "ROS_LOCALHOST_ONLY",
+    "RMW_IMPLEMENTATION",
+)
+DEFAULT_MAX_RUNNING = 8
+
 
 def read_starttime(pid: int) -> Optional[int]:
     """Return field 22 (starttime) from ``/proc/<pid>/stat``, or ``None``."""
@@ -83,10 +99,12 @@ class ProcessRegistry:
         *,
         popen_factory: Optional[PopenFactory] = None,
         now: Optional[Callable[[], str]] = None,
+        max_running: int = DEFAULT_MAX_RUNNING,
     ) -> None:
         self._processes: dict[str, ProcessRecord] = {}
         self._popen_factory: PopenFactory = popen_factory or subprocess.Popen
         self._now = now or _started_at
+        self._max_running = max_running
 
     def start(
         self,
@@ -95,11 +113,33 @@ class ProcessRegistry:
         cwd: str,
         env: dict[str, str],
     ) -> dict[str, Any]:
-        child_env = dict(os.environ)
+        canonical_cwd = canonical_path(cwd)
+        argv_list = list(argv)
+
+        # Refuse duplicate launches of the same command in the same directory.
+        if any(
+            record.popen.poll() is None
+            and record.argv == argv_list
+            and record.cwd == canonical_cwd
+            for record in self._processes.values()
+        ):
+            raise AgentError(
+                "WRITE_DISABLED",
+                "a process with the same argv and cwd is already running",
+            )
+
+        running = sum(record.popen.poll() is None for record in self._processes.values())
+        if running >= self._max_running:
+            raise AgentError(
+                "WRITE_DISABLED",
+                f"running process limit reached ({self._max_running})",
+            )
+
+        child_env = {name: os.environ[name] for name in CHILD_ENV_ALLOWLIST if name in os.environ}
         child_env.update(env)
         popen = self._popen_factory(
-            list(argv),
-            cwd=canonical_path(cwd),
+            argv_list,
+            cwd=canonical_cwd,
             env=child_env,
             close_fds=True,
             start_new_session=True,
@@ -108,8 +148,8 @@ class ProcessRegistry:
         record = ProcessRecord(
             processId=uuid.uuid4().hex[:16],
             templateId=template_id,
-            argv=list(argv),
-            cwd=canonical_path(cwd),
+            argv=list(argv_list),
+            cwd=canonical_cwd,
             pid=pid,
             starttime=read_starttime(pid),
             startedAt=self._now(),

@@ -1,8 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 /**
- * S5 run panel E2E. Kept as a write-only artifact for this phase: the M2 lead
- * freezes the shared dev port, so these specs must not be executed here.
+ * S5 run panel E2E. These specs run in the default suite.
  */
 test.describe('M6 Phase 2-M2 execution run panel', () => {
   test('dry-run plan previews argv without starting a process', async ({ page }) => {

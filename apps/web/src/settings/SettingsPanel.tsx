@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FocusEvent } from 'react';
 import {
   clampWatcherInterval,
   loadM2Settings,
@@ -34,6 +34,12 @@ export function SettingsPanel(props: SettingsPanelProps) {
     settings ?? loadM2Settings(),
   );
   const values = settings ?? internalSettings;
+  const [intervalDraft, setIntervalDraft] = useState(() => String(values.watcherIntervalMs));
+  const intervalCommitted = useRef(true);
+
+  useEffect(() => {
+    if (intervalCommitted.current) setIntervalDraft(String(values.watcherIntervalMs));
+  }, [values.watcherIntervalMs]);
 
   function commit(next: M2Settings): void {
     const saved = saveM2Settings(next);
@@ -46,7 +52,13 @@ export function SettingsPanel(props: SettingsPanelProps) {
   }
 
   function updateInterval(event: ChangeEvent<HTMLInputElement>): void {
-    commit({ ...values, watcherIntervalMs: clampWatcherInterval(Number(event.target.value)) });
+    intervalCommitted.current = false;
+    setIntervalDraft(event.target.value);
+  }
+
+  function commitInterval(_event: FocusEvent<HTMLInputElement>): void {
+    intervalCommitted.current = true;
+    commit({ ...values, watcherIntervalMs: clampWatcherInterval(Number(intervalDraft)) });
   }
 
   return (
@@ -74,8 +86,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
           min={1}
           step={1}
           data-testid="settings-watcher-interval-ms"
-          value={values.watcherIntervalMs}
+          value={intervalDraft}
           onChange={updateInterval}
+          onBlur={commitInterval}
         />
       </div>
     </section>

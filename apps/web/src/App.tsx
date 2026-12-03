@@ -462,7 +462,7 @@ export function App() {
       }
       openParamWrite({
         source: new ParamSourceRefClass(source),
-        expectedValue: toWritableJson((request.value ?? null) as ParamSourceJsonValue),
+        expectedValue: toWritableJson(source.value as ParamSourceJsonValue),
         newValue: toWritableJson((request.value ?? null) as ParamSourceJsonValue),
       });
     },

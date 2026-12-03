@@ -44,12 +44,40 @@ describe('paramNodes/nodes', () => {
 
   it('ParamGroupNode shows entries and opens the selected source', () => {
     const onOpenVscode = vi.fn();
-    const node = new ParamGroupNode('robot', [source], { onOpenVscode });
+    const onOpenWrite = vi.fn();
+    const node = new ParamGroupNode('robot', [source], { onOpenVscode, onOpenWrite });
     expect(node.spec.type).toBe('ParamGroup');
     expect(node.sources).toHaveLength(1);
     expect(node.valueFor(node.sources[0]!)).toBe(2.5);
     node.openInVscode(node.sources[0]!);
     expect(onOpenVscode).toHaveBeenCalledWith({ path: source.filePath, line: 27, column: 9 });
+    node.openWrite(node.sources[0]!);
+    expect(onOpenWrite).toHaveBeenCalledWith({
+      source: node.sources[0],
+      expectedValue: source.value,
+      newValue: 2.5,
+    });
+  });
+
+  it('openWrite uses YAML source.value as expectedValue and runtime value as new value', () => {
+    const onOpenWrite = vi.fn();
+    const getValue = vi.fn(() => 9.5);
+    const node = new ParamValueNode(source, { onOpenWrite, getValue });
+    node.openWrite();
+    expect(onOpenWrite).toHaveBeenCalledWith({
+      source: node.source,
+      expectedValue: source.value,
+      newValue: 9.5,
+    });
+
+    const onConsumerWrite = vi.fn();
+    const consumer = new ParamConsumer({ sources: [source], onOpenWrite: onConsumerWrite, getValue });
+    consumer.openWrite(consumer.sources[0]!);
+    expect(onConsumerWrite).toHaveBeenCalledWith({
+      source: consumer.sources[0],
+      expectedValue: source.value,
+      newValue: 9.5,
+    });
   });
 
   it('attaches a searchable consumer list to an existing node without changing its IR shape', () => {

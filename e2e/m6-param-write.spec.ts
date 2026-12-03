@@ -7,7 +7,7 @@ import { ParamWriteDialog } from '../apps/web/src/paramWrite';
 import { ParamSourceRef } from '../apps/web/src/paramNodes';
 
 /**
- * M6 S3 写回 UI 契约（只写不跑；5180/9090 留给统一 gate）。
+ * M6 S3 写回 UI 契约（在默认套件中运行）。
  * 用真实组件 + 真实 M2Client 路由映射，验证预览/逐项确认/门禁/失败不改文件提示。
  */
 

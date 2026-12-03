@@ -73,6 +73,8 @@ describe('paramWrite/model', () => {
     expect(paramWriteInputKind('nested')).toBe('readonly');
     expect(parseNewValue('3.5', 'number', 1)).toBe(3.5);
     expect(parseNewValue('not-a-number', 'number', 1)).toBe(1);
+    expect(parseNewValue('1.5', 'number', 1, 'integer')).toBe(1);
+    expect(parseNewValue('2', 'number', 1, 'integer')).toBe(2);
     expect(parseNewValue('true', 'boolean', false)).toBe(true);
     expect(parseNewValue('hello', 'text', '')).toBe('hello');
   });

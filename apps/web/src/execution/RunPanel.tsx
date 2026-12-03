@@ -11,6 +11,7 @@ import {
   effectiveDryRun,
   INITIAL_RUN_SNAPSHOT,
   planView,
+  processExited,
   processView,
   startedView,
   type ExecutionClient,
@@ -42,10 +43,11 @@ export function RunPanel(props: RunPanelProps) {
       setSnapshot((current) => ({ ...current, ...errorState(message, code, current.phase) }));
       return envelope;
     }
-    setSnapshot((current) => ({
-      ...current,
-      processes: envelope.data.processes.map(processView),
-    }));
+    setSnapshot((current) => {
+      const processes = envelope.data.processes.map(processView);
+      const exited = processExited(current, envelope.data.processes);
+      return exited ? { ...current, ...exited, processes } : { ...current, processes };
+    });
     return envelope;
   }, [client]);
 
@@ -62,6 +64,14 @@ export function RunPanel(props: RunPanelProps) {
       active = false;
     };
   }, [client]);
+
+  useEffect(() => {
+    if (snapshot.phase !== 'running') return;
+    const timer = setInterval(() => {
+      void refreshProcesses();
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [snapshot.phase, refreshProcesses]);
 
   function updateField<K extends keyof RunFormValues>(key: K, value: RunFormValues[K]): void {
     setSnapshot((current) => ({

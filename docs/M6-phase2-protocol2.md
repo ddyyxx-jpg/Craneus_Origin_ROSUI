@@ -45,11 +45,11 @@
 
 ### 3.2 POST /api/param/write — 单键写回（双守卫）
 
-- 请求 body：`{ sourceId, filePath, keyPath, expectedValue, newValue, dryRun, allowWrite }`
+- 请求 body：`{ sourceId, filePath, keyPath, expectedValue, newValue, dryRun?, allowWrite? }`；`allowWrite` **可省略**，缺省 `false`（更安全：不传即不写），并非必填字段。
 - 成功 `data`：`{ protocol: 2, sourceId, rewrittenPath, backupPath, bytesWritten, wouldWrite }`
 - 语义与守卫：
   - `dryRun` 缺省 `true`；`dryRun === true` 只预览、不落盘（`bytesWritten: 0`、`backupPath: null`、`wouldWrite: true`）。
-  - `dryRun === false && allowWrite !== true` → `error.code = WRITE_DISABLED`（复用既有码，不新增）。
+  - `dryRun === false && allowWrite !== true` → `error.code = WRITE_DISABLED`（复用既有码，不新增）；省略 `allowWrite` 时按 `false` 处理，同样返回 `WRITE_DISABLED`。
   - `allowWrite === true` 且 `dryRun === false` 才落盘；落盘沿用 §4.7 备份命名与原子写，失败时原文件字节不变。
   - `filePath` realpath 必须在白名单 root 内；`expectedValue` 类型 + 值严格相等；`sourceId` 一致性校验。
 - 错误：`BAD_REQUEST | NOT_FOUND | ROOT_NOT_ALLOWED | PATH_ESCAPE | WRITE_DISABLED`。
@@ -81,7 +81,7 @@
 
 ## 4. 设置：UI localStorage sidecar
 
-- 载体：前端 **UI localStorage sidecar**，key `rosui.m2.settings.v1`；只存在于浏览器本地，不写入 `.rosui/settings.json`、不上送 server。
+- 载体：前端 **UI localStorage sidecar**，key `rosui.m2.settings.v1`；只存在于浏览器本地，不落盘到服务端文件、不上送 server。
 - 类型：`M2Settings { allowProductionWrite: boolean; vscodeDryRun: boolean; watcherEnabled: boolean; watcherIntervalMs: number; executionDryRun: boolean }`
 - 默认值（`DEFAULT_M2_SETTINGS`）：`allowProductionWrite: false`、`vscodeDryRun: true`、`watcherEnabled: false`、`watcherIntervalMs: 1000`、`executionDryRun: true`（安全侧：生产写回关、watcher 关、VSCode/执行 dry-run）。
 - 边界：**不进 GraphIR、不改 protocol 1 DTO**；不修改 M1 §4 的 `.rosui` 落盘契约；用户打开开关后才生效，真执行/生产写回在协议侧由 `allowExecute` / `allowWrite` 显式守卫（推荐仍需当前对话授权）。
@@ -89,7 +89,8 @@
 ## 5. watcher：轮询，不新增事件通道
 
 - 前端按 `watcherIntervalMs` 轮询**现有** `POST /api/workspace/scan`；仅 `watcherEnabled === true` 时启用（默认 false）。
-- 去抖 200–300ms；按 `snapshot.paramSources` 签名比较判断是否变化；自写回抑制回声；同 YAML 串行化；外部改动先提示 diff、不静默覆盖。
+- 去抖 200–300ms；按 `snapshot.paramSources` 签名比较判断是否变化；同 YAML 串行化；外部改动先提示 diff、不静默覆盖。
+- 当前 watcher 为只读轮询：复用 `POST /api/workspace/scan` 拉取快照，只比较 `paramSources` 变化并刷新 UI，不读取写入来源，也没有 origin token 回声抑制机制；自写回后若快照变化会按普通外部变更处理，**不声称已实现自写回抑制回声**。若后续需要该能力，须另立方案并在协议中声明新字段。
 - **不引入 SSE / WebSocket**，不新增事件路由；轮询响应仍是 M1 envelope，不声明新协议字段。
 
 ## 6. 前端文件与导出约定
@@ -108,7 +109,7 @@
 
 - 真实写回测试一律在 `tempfile.TemporaryDirectory()` 或临时副本中执行；**禁止写 `/home/ddyyxx/ROSWORK` 任何源文件 / build / install / log**；ROSWORK smoke 只读。
 - 默认门禁只用 mock agent / fixture 验证新路由 envelope、守卫与 `protocol: 2`，不触真实文件；既有 M1 测试基线、旧 testid、初始画布断言不降低。
-- 本轮 `m2-gate3` 已跑默认全量 e2e 73 tests → 71 passed + 2 skipped + 0 failed（2.1m）与隔离 perf 2 passed；`git diff --check` exit 0。测试隔离边界不变：真实写回只用 tempfile/临时副本，ROSWORK 只读，默认门禁不触真实文件。
+- 本轮 `m2-gate4`（2026-12-03 12:25 CST，12 项串行 exit 0）已跑默认全量 e2e 73 tests → 71 passed + 2 skipped + 0 failed（2.2m）与隔离 perf 2 passed（full 667.9ms / placeholder 270.7ms，dragAvg 0.0125/0.0125）；`git diff --check` exit 0。`m2-gate3`（2026-12-03 10:21 CST）为历史基线。测试隔离边界不变：真实写回只用 tempfile/临时副本，ROSWORK 只读，默认门禁不触真实文件。
 
 ## 8. 非范围与变更控制
 

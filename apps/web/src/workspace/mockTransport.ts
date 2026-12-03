@@ -135,21 +135,55 @@ function findSource(sourceId: unknown): { source: ParamSourceRef; root: string; 
   return null;
 }
 
+function isParamJsonValue(value: unknown): value is PreviewParamWriteData['after'] {
+  if (value === null || typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
+    return true;
+  }
+  if (Array.isArray(value)) return value.every(isParamJsonValue);
+  return isRecord(value) && Object.values(value).every(isParamJsonValue);
+}
+
+function yamlScalar(value: PreviewParamWriteData['after']): string {
+  if (value === null) return 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number' || typeof value === 'string') return String(value);
+  return JSON.stringify(value);
+}
+
+function yamlFragment(keyPath: string, value: PreviewParamWriteData['after']): string {
+  const parts = keyPath.split('.');
+  const leaf = parts.pop() ?? keyPath;
+  const lines = [`${leaf}: ${yamlScalar(value)}`];
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    lines.unshift(`  ${parts[index]}:`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 function previewData(body: Record<string, unknown>): PreviewParamWriteData | null {
   const found = findSource(body.sourceId);
   if (!found) return null;
   if (typeof body.filePath !== 'string' || body.filePath !== found.source.filePath) return null;
   if (typeof body.keyPath !== 'string' || body.keyPath !== found.source.keyPath) return null;
-  if (!('expectedValue' in body) || !('newValue' in body)) return null;
+  if (!('expectedValue' in body) || body.expectedValue !== found.source.value) return null;
+  if (!isParamJsonValue(body.newValue)) return null;
+  const before = yamlFragment(found.source.keyPath, found.source.value);
+  const after = yamlFragment(found.source.keyPath, body.newValue);
   return {
     protocol: 2,
     sourceId: found.source.sourceId,
     keyPath: found.source.keyPath,
     line: found.source.line,
     column: found.source.column,
-    before: found.source.value,
-    after: body.newValue as PreviewParamWriteData['after'],
-    unifiedDiff: `--- a/${found.source.relativePath}\n+++ b/${found.source.relativePath}\n-${found.source.value}\n+${String(body.newValue)}`,
+    before,
+    after,
+    unifiedDiff: [
+      `--- a/${found.source.relativePath}`,
+      `+++ b/${found.source.relativePath}`,
+      `@@ -${found.source.line},1 +${found.source.line},1 @@`,
+      ...before.trimEnd().split('\n').map((line) => `-${line}`),
+      ...after.trimEnd().split('\n').map((line) => `+${line}`),
+    ].join('\n'),
     wouldWrite: true,
   };
 }
@@ -387,6 +421,15 @@ export function createMockAgentTransport(): MockAgentTransport {
             ok: false,
             error: { code: 'NOT_FOUND', message: 'mock: process not found' },
           });
+        }
+        if (!process.running) {
+          const data: StopExecutionData = {
+            protocol: 2,
+            processId,
+            stopped: false,
+            exitCode: process.exitCode,
+          };
+          return Promise.resolve(success(data) as ApiEnvelope<T>);
         }
         process.running = false;
         process.exitCode = 0;

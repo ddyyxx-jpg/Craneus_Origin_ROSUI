@@ -217,9 +217,16 @@ export function nextLogCursor(currentCursor: number, nextSeq: number): number {
   return Math.max(currentCursor, nextSeq - 1);
 }
 
-/** 追加日志并统一截断到展示上限，组件与测试共享同一语义。 */
+/** 追加日志并按 seq 去重：只接收 seq 大于当前最后 seq 的行，再统一截断到展示上限。 */
 export function appendLogs(previous: readonly ExecutionLogView[], added: readonly ExecutionLogView[]): ExecutionLogView[] {
-  return [...previous, ...added.map((line) => ({ ...line }))].slice(-LOG_DISPLAY_LIMIT);
+  const lastSeq = previous.reduce((max, line) => Math.max(max, line.seq), 0);
+  const result = [...previous];
+  for (const line of added) {
+    const currentLast = result.reduce((max, item) => Math.max(max, item.seq), lastSeq);
+    if (line.seq <= currentLast) continue;
+    result.push({ ...line });
+  }
+  return result.slice(-LOG_DISPLAY_LIMIT);
 }
 
 export interface LogScrollMetrics {

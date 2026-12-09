@@ -10,6 +10,7 @@ import signal
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -520,7 +521,7 @@ class ExecutionRouteTest(unittest.TestCase):
                 self.chunk_size = chunk_size
                 self.closed = False
 
-            def read(self, size: int) -> bytes:
+            def read1(self, size: int) -> bytes:
                 end = min(self.offset + self.chunk_size, len(self.payload))
                 data = self.payload[self.offset : end].tobytes()
                 self.offset = end
@@ -603,6 +604,39 @@ class ExecutionRouteTest(unittest.TestCase):
         self.assertEqual(snapshot["nextSeq"], 4)
         self.assertEqual(snapshot["exitCode"], 0)
         self.assertFalse(snapshot["truncated"])
+
+    def test_logs_visible_while_process_still_running(self) -> None:
+        registry = ProcessRegistry()
+        script = (
+            "import time; print('first-line', flush=True); time.sleep(3); "
+            "print('second-line', flush=True)"
+        )
+        started = registry.start("python", [sys.executable, "-c", script], self.root, {})
+        process_id = started["processId"]
+        self.addCleanup(registry.stop, process_id)
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            snapshot = registry.logs(process_id)
+            if any(line["text"] == "first-line" for line in snapshot["lines"]):
+                break
+            time.sleep(0.02)
+        self.assertTrue(any(line["text"] == "first-line" for line in snapshot["lines"]))
+        self.assertTrue(snapshot["running"])
+
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            snapshot = registry.logs(process_id)
+            if not snapshot["running"] and any(
+                line["text"] == "second-line" for line in snapshot["lines"]
+            ):
+                break
+            time.sleep(0.02)
+        self.assertFalse(snapshot["running"])
+        self.assertEqual(snapshot["exitCode"], 0)
+        self.assertEqual(
+            [line["text"] for line in snapshot["lines"]], ["first-line", "second-line"]
+        )
 
     def test_registry_evicts_oldest_finished_only(self) -> None:
         registry = ProcessRegistry(max_records=3)

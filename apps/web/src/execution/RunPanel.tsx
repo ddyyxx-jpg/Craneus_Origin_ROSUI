@@ -103,12 +103,14 @@ export function RunPanel(props: RunPanelProps) {
   const logsPollGateRef = useRef<ReturnType<typeof createLogPollGate<ApiEnvelope<ExecutionLogsData>>> | null>(null);
   if (!logsPollGateRef.current) logsPollGateRef.current = createLogPollGate<ApiEnvelope<ExecutionLogsData>>();
   const logViewRef = useRef<HTMLDivElement | null>(null);
+  // 追加前是否贴底由 onScroll 维护：一次批量追加 >40px 后仍保留追加前状态，避免停止跟随。
+  const followLogsRef = useRef(true);
 
-  // 新日志到达时仅在当前已贴近底部（<=40px）才自动跟随，否则保留用户滚动位置。
+  // 新日志到达时只读取追加前保存的跟随状态，不在追加后重新计算，否则大批量追加会错误退出跟随。
   useEffect(() => {
     const element = logViewRef.current;
     if (!element || snapshot.logs.length === 0) return;
-    if (shouldFollowLogs(element)) element.scrollTop = element.scrollHeight;
+    if (followLogsRef.current) element.scrollTop = element.scrollHeight;
   }, [snapshot.logs]);
 
   // 仅在进程存活且 running 时维护日志上下文；停止或自然退出会清空，后续 tick 不再 Poll。
@@ -498,6 +500,9 @@ export function RunPanel(props: RunPanelProps) {
         className="m2-run-log"
         data-testid="run-log"
         data-exit-code={snapshot.exitCode === null ? undefined : String(snapshot.exitCode)}
+        onScroll={(event) => {
+          followLogsRef.current = shouldFollowLogs(event.currentTarget);
+        }}
       >
         {snapshot.logs.length === 0 ? (
           <div className="m2-run-log-empty" data-testid="run-log-empty">no log lines yet</div>

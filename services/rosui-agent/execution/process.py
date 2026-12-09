@@ -267,14 +267,32 @@ class ProcessRegistry:
         stream = getattr(record.popen, "stdout", None)
         if stream is None:
             return
+        # ``BufferedReader.read(size)`` waits for a full chunk or EOF; a live
+        # child would therefore have no visible logs. ``read1`` returns as soon
+        # as any buffered bytes are available; use ``os.read`` on a raw stream
+        # before falling back to ``read`` for stream-like fakes.
+        read_chunk = getattr(stream, "read1", None)
+        if read_chunk is None:
+            file_descriptor = getattr(stream, "fileno", None)
+            if callable(file_descriptor):
+                try:
+                    fd = file_descriptor()
+                    os.read(fd, 0)
+                    read_chunk = lambda size: os.read(fd, size)
+                except (AttributeError, OSError, TypeError, ValueError):
+                    read_chunk = getattr(stream, "read", None)
+            else:
+                read_chunk = getattr(stream, "read", None)
+        if read_chunk is None:
+            return
         try:
-            # Read fixed-size chunks and split lines here so a single unterminated
-            # huge line never accumulates more than one chunk in memory.
+            # Read at most one chunk at a time and split lines here so a single
+            # unterminated huge line never accumulates more than one chunk.
             cutoff = MAX_LOG_LINE_BYTES - len(_LOG_TRUNCATION_MARKER.encode("utf-8"))
             partial = bytearray()
             line_too_long = False
             while True:
-                chunk = stream.read(LOG_READ_CHUNK_BYTES)
+                chunk = read_chunk(LOG_READ_CHUNK_BYTES)
                 if not chunk:
                     break
                 if isinstance(chunk, str):

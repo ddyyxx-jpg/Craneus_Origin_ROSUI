@@ -12,6 +12,7 @@ import type {
 } from '../services/m2Client';
 import { DEFAULT_M2_SETTINGS, type M2Settings } from '../settings';
 import {
+  appendLogs,
   appendOutput,
   buildPlanRequest,
   createLogPollGate,
@@ -193,10 +194,25 @@ describe('RunPanel', () => {
     }
   });
 
-  it('follows logs only when the viewport is near the bottom', () => {
+  it('tracks bottom proximity before append via the scroll metrics predicate', () => {
     expect(shouldFollowLogs({ scrollHeight: 1000, scrollTop: 960, clientHeight: 300 })).toBe(true);
     expect(shouldFollowLogs({ scrollHeight: 1000, scrollTop: 600, clientHeight: 300 })).toBe(false);
     expect(shouldFollowLogs({ scrollHeight: 1000, scrollTop: 1000, clientHeight: 300 }, 0)).toBe(true);
+    // 追加前贴底状态即使追加批量高度 >40px 仍可继续使用，追加后的度量不再改变该判断。
+    const beforeAppend = { scrollHeight: 1000, scrollTop: 660, clientHeight: 300 };
+    expect(shouldFollowLogs(beforeAppend)).toBe(true);
+    expect(shouldFollowLogs({ scrollHeight: 1200, scrollTop: 660, clientHeight: 300 })).toBe(false);
+  });
+
+  it('accepts only increasing seq lines in appendLogs', () => {
+    const first = appendLogs([], [logLine(1), logLine(2), logLine(3)]);
+    expect(first.map((line) => line.seq)).toEqual([1, 2, 3]);
+
+    const repeated = appendLogs(first, [logLine(2), logLine(3), logLine(4), logLine(5)]);
+    expect(repeated.map((line) => line.seq)).toEqual([1, 2, 3, 4, 5]);
+
+    const outOfOrder = appendLogs(first, [logLine(6), logLine(4), logLine(5), logLine(3)]);
+    expect(outOfOrder.map((line) => line.seq)).toEqual([1, 2, 3, 6]);
   });
 
   it('renders a persistent log-truncated notice after a truncated response', () => {

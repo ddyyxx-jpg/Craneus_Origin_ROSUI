@@ -21,6 +21,7 @@ import {
   processExited,
   RUN_TEMPLATES,
   RUN_VISUALIZERS,
+  shouldFollowLogs,
   startedView,
 } from './model';
 import {
@@ -192,6 +193,29 @@ describe('RunPanel', () => {
     }
   });
 
+  it('follows logs only when the viewport is near the bottom', () => {
+    expect(shouldFollowLogs({ scrollHeight: 1000, scrollTop: 960, clientHeight: 300 })).toBe(true);
+    expect(shouldFollowLogs({ scrollHeight: 1000, scrollTop: 600, clientHeight: 300 })).toBe(false);
+    expect(shouldFollowLogs({ scrollHeight: 1000, scrollTop: 1000, clientHeight: 300 }, 0)).toBe(true);
+  });
+
+  it('renders a persistent log-truncated notice after a truncated response', () => {
+    const harness = logHarness();
+    harness.applyLogs(logsEnvelope('p-1', [logLine(1)], { truncated: true }));
+    expect(harness.state.logTruncated).toBe(true);
+    harness.applyLogs(logsEnvelope('p-1', [logLine(2)]));
+    expect(harness.state.logTruncated).toBe(true);
+
+    const html = renderToStaticMarkup(
+      createElement(RunPanel, {
+        root,
+        settings: DEFAULT_M2_SETTINGS,
+        client: client(),
+      }),
+    );
+    expect(html).not.toContain('data-testid="run-log-truncated"');
+  });
+
   it('keeps a running process and reports an error when stop returns stopped=false', () => {
     const current = {
       ...INITIAL_RUN_SNAPSHOT,
@@ -284,12 +308,14 @@ describe('RunPanel', () => {
     expect(harness.applyLogs(logsEnvelope('p-0', [logLine(1)]))).toBe(false);
     expect(harness.state.logs).toHaveLength(0);
     expect(harness.state.logCursor).toBe(0);
+    expect(harness.state.logTruncated).toBe(false);
     expect(harness.error()).toBeNull();
 
     harness.ref.current = null;
     harness.process.current = null;
-    expect(harness.applyLogs(logsEnvelope('p-1', [logLine(1)]))).toBe(false);
+    expect(harness.applyLogs(logsEnvelope('p-1', [logLine(1)], { truncated: true }))).toBe(false);
     expect(harness.state.logs).toHaveLength(0);
+    expect(harness.state.logTruncated).toBe(false);
     expect(harness.error()).toBeNull();
   });
 });

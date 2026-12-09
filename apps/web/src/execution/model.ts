@@ -93,6 +93,7 @@ export interface RunSnapshot {
   output: string;
   logs: ExecutionLogView[];
   logCursor: number;
+  logTruncated: boolean;
   exitCode: number | null;
   error: string | null;
   errorCode: ErrorCode | null;
@@ -107,6 +108,7 @@ export const INITIAL_RUN_SNAPSHOT: RunSnapshot = Object.freeze({
   output: '',
   logs: [],
   logCursor: 0,
+  logTruncated: false,
   exitCode: null,
   error: null,
   errorCode: null,
@@ -218,6 +220,20 @@ export function nextLogCursor(currentCursor: number, nextSeq: number): number {
 /** 追加日志并统一截断到展示上限，组件与测试共享同一语义。 */
 export function appendLogs(previous: readonly ExecutionLogView[], added: readonly ExecutionLogView[]): ExecutionLogView[] {
   return [...previous, ...added.map((line) => ({ ...line }))].slice(-LOG_DISPLAY_LIMIT);
+}
+
+export interface LogScrollMetrics {
+  scrollHeight: number;
+  scrollTop: number;
+  clientHeight: number;
+}
+
+/** 距底部 threshold 内视为跟随模式；新日志到达时只有该模式才自动滚到底。 */
+export function shouldFollowLogs(
+  { scrollHeight, scrollTop, clientHeight }: LogScrollMetrics,
+  threshold = 40,
+): boolean {
+  return scrollHeight - scrollTop - clientHeight <= threshold;
 }
 
 /** 单个运行面板的日志轮询门：在途请求未 settle 前拒绝重复触发。 */

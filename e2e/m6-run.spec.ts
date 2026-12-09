@@ -64,6 +64,20 @@ test.describe('M6 Phase 2-M2 execution run panel', () => {
     expect(calls.some((call) => call.path === '/api/execution/plan')).toBe(true);
   });
 
+  test('visualizer rviz and gazebo previews plan argv', async ({ page }) => {
+    await page.goto('/');
+    await page.getByTestId('run-template').selectOption('visualizer');
+    await page.getByTestId('run-visualizer').selectOption('rviz');
+    await page.getByTestId('run-plan').click();
+    await expect(page.getByTestId('run-argv')).toHaveAttribute('data-argv', 'rviz2');
+    await expect(page.getByTestId('run-argv')).toContainText('rviz2');
+
+    await page.getByTestId('run-visualizer').selectOption('gazebo');
+    await page.getByTestId('run-plan').click();
+    await expect(page.getByTestId('run-argv')).toHaveAttribute('data-argv', 'gazebo');
+    await expect(page.getByTestId('run-argv')).toContainText('gazebo');
+  });
+
   test('toolbar-run focuses and reveals the run panel', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByTestId('run-panel')).toBeAttached();
@@ -99,6 +113,25 @@ test.describe('M6 Phase 2-M2 execution run panel', () => {
         ).__rosuiM2Calls ?? [],
     );
     expect(calls.filter((call) => call.path === '/api/execution/logs').length).toBeGreaterThan(0);
+  });
+
+  test('one-shot truncated log flag surfaces the run-log-truncated notice', async ({ page }) => {
+    await page.goto('/');
+    await page.getByTestId('settings-execution-dry-run').uncheck();
+    await page.getByTestId('run-template').selectOption('build');
+    await page.getByTestId('run-plan').click();
+    await page.getByTestId('run-execute').click();
+    await page.getByTestId('run-confirm-accept').click();
+    await expect(page.getByTestId('run-phase')).toHaveText('running');
+
+    await page.evaluate(() => {
+      const bridge = window as unknown as { __rosuiM2NextTruncated?: boolean };
+      bridge.__rosuiM2NextTruncated = true;
+    });
+    await expect(page.getByTestId('run-log-truncated')).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId('run-log-truncated')).toContainText('日志已截断，仅保留最近部分');
+    await page.getByTestId('run-stop').click();
+    await expect(page.getByTestId('run-log-truncated')).toBeVisible();
   });
 
   test('WRITE_DISABLED denial surfaces in the error region', async ({ page }) => {

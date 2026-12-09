@@ -356,4 +356,24 @@ describe('mockTransport M2 routes', () => {
     const second = await m2.listProcesses();
     expect(second.ok).toBe(true);
   });
+
+  it('applies a one-shot truncated flag from window.__rosuiM2NextTruncated on logs', async () => {
+    const m2 = createM2Client(createMockAgentTransport());
+    const start = await m2.startExecution({
+      workspaceRoot: MOCK_ROOTS[0]!.path,
+      templateId: 'build',
+      dryRun: false,
+      allowExecute: true,
+    });
+    if (!start.ok || start.data.dryRun) throw new Error('missing started process');
+    const bridge = globalThis as unknown as { __rosuiM2NextTruncated?: boolean };
+
+    bridge.__rosuiM2NextTruncated = true;
+    const first = await m2.executionLogs({ processId: start.data.processId, after: 0 });
+    expect(first.ok && first.data.truncated).toBe(true);
+    expect(bridge.__rosuiM2NextTruncated).toBeUndefined();
+
+    const second = await m2.executionLogs({ processId: start.data.processId, after: 0 });
+    expect(second.ok && second.data.truncated).toBe(false);
+  });
 });

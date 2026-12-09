@@ -18,6 +18,7 @@ import {
   planView,
   processExited,
   processView,
+  shouldFollowLogs,
   startedView,
   type ExecutionClient,
   type RunFormValues,
@@ -72,7 +73,7 @@ export function makeApplyLogs(
       envelope.data.processId !== input.processId ||
       envelope.data.processId !== currentProcessId
     ) return false;
-    const { lines, nextSeq, running, exitCode } = envelope.data;
+    const { lines, nextSeq, running, exitCode, truncated } = envelope.data;
     if (!running) {
       logInputRef.current = null;
       if (processRef) processRef.current = null;
@@ -81,6 +82,7 @@ export function makeApplyLogs(
       ...current,
       logs: appendLogs(current.logs, lines),
       logCursor: nextLogCursor(input.logCursor, nextSeq),
+      logTruncated: current.logTruncated || truncated,
       exitCode: running ? null : exitCode,
       ...(current.phase === 'running' && !running
         ? { phase: 'idle' as const, process: null }
@@ -100,6 +102,14 @@ export function RunPanel(props: RunPanelProps) {
   // 慢轮询可能与定时器下一跳重叠；同一游标只允许一个在途请求，避免重复追加。
   const logsPollGateRef = useRef<ReturnType<typeof createLogPollGate<ApiEnvelope<ExecutionLogsData>>> | null>(null);
   if (!logsPollGateRef.current) logsPollGateRef.current = createLogPollGate<ApiEnvelope<ExecutionLogsData>>();
+  const logViewRef = useRef<HTMLDivElement | null>(null);
+
+  // 新日志到达时仅在当前已贴近底部（<=40px）才自动跟随，否则保留用户滚动位置。
+  useEffect(() => {
+    const element = logViewRef.current;
+    if (!element || snapshot.logs.length === 0) return;
+    if (shouldFollowLogs(element)) element.scrollTop = element.scrollHeight;
+  }, [snapshot.logs]);
 
   // 仅在进程存活且 running 时维护日志上下文；停止或自然退出会清空，后续 tick 不再 Poll。
   useEffect(() => {
@@ -187,6 +197,7 @@ export function RunPanel(props: RunPanelProps) {
       process: null,
       logs: [],
       logCursor: 0,
+      logTruncated: false,
       exitCode: null,
       error: null,
       errorCode: null,
@@ -260,6 +271,7 @@ export function RunPanel(props: RunPanelProps) {
         plan: { ...current.plan!, effectiveDryRun: false },
         logs: [],
         logCursor: 0,
+        logTruncated: false,
         exitCode: null,
         output: appendOutput(current.output, [
           `process ${started.processId} pid=${started.pid} started`,
@@ -482,6 +494,7 @@ export function RunPanel(props: RunPanelProps) {
 
       <pre data-testid="run-output">{snapshot.output}</pre>
       <div
+        ref={logViewRef}
         className="m2-run-log"
         data-testid="run-log"
         data-exit-code={snapshot.exitCode === null ? undefined : String(snapshot.exitCode)}
@@ -510,6 +523,11 @@ export function RunPanel(props: RunPanelProps) {
           </div>
         ) : null}
       </div>
+      {snapshot.logTruncated ? (
+        <div className="m2-run-log-truncated" data-testid="run-log-truncated">
+          日志已截断，仅保留最近部分
+        </div>
+      ) : null}
       {snapshot.logs.length > 0 && (
         <div className="m2-run-log-limit" data-testid="run-log-limit">
           仅显示最近 {LOG_DISPLAY_LIMIT} 行

@@ -460,6 +460,7 @@ export function createMockAgentTransport(): MockAgentTransport {
       calls.push({ method, path, body });
       const globals = globalThis as unknown as {
         __rosuiM2NextError?: { code?: unknown; message?: unknown };
+        __rosuiM2NextTruncated?: boolean;
       };
       const nextError = globals.__rosuiM2NextError;
       if (nextError) {
@@ -696,6 +697,8 @@ export function createMockAgentTransport(): MockAgentTransport {
             at: new Date(startedAt + (Math.min(after, emitted) + index) * 300).toISOString(),
           }),
         );
+        const nextTruncated = globals.__rosuiM2NextTruncated === true;
+        if (nextTruncated) delete globals.__rosuiM2NextTruncated;
         const data: ExecutionLogsData = {
           protocol: 4,
           processId,
@@ -704,7 +707,7 @@ export function createMockAgentTransport(): MockAgentTransport {
           nextSeq: Math.max(after, emitted) + 1,
           running,
           exitCode,
-          truncated: false,
+          truncated: nextTruncated,
         };
         return Promise.resolve(success(data) as ApiEnvelope<T>);
       }

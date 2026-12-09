@@ -470,17 +470,28 @@ class ExecutionRouteTest(unittest.TestCase):
 
         # _collect_logs applies the same cap before the line reaches the ring.
         fake = FakePopen(pid=2)
-        class FakeStream:
-            def __init__(self) -> None:
-                self.lines = iter([("x" * 1_000_000 + "\n").encode("utf-8")])
 
-            def readline(self) -> bytes:
-                return next(self.lines, b"")
+        class FakeStream:
+            def __init__(self, payload: bytes, chunk_size: int = 8192) -> None:
+                self.payload = memoryview(payload)
+                self.offset = 0
+                self.chunk_size = chunk_size
+                self.read_sizes: list[int] = []
+
+            def read(self, size: int) -> bytes:
+                self.read_sizes.append(size)
+                end = min(self.offset + size, len(self.payload))
+                data = self.payload[self.offset : end].tobytes()
+                self.offset = end
+                return data
+
+            def readline(self) -> bytes:  # pragma: no cover - guard against regression
+                raise AssertionError("_collect_logs must not use readline()")
 
             def close(self) -> None:
                 return None
 
-        fake.stdout = FakeStream()  # type: ignore[assignment]
+        fake.stdout = FakeStream(("x" * 1_000_000 + "\n").encode("utf-8"))  # type: ignore[assignment]
         registry = ProcessRegistry()
         collect_record = process_module.ProcessRecord(
             processId="collect-cap",
@@ -499,6 +510,99 @@ class ExecutionRouteTest(unittest.TestCase):
         self.assertLessEqual(len(line["text"].encode("utf-8")), 8192)
         self.assertTrue(line["text"].endswith("...[truncated]"))
         self.assertTrue(collect_record.truncated)
+        self.assertEqual(max(fake.stdout.read_sizes), 8192)  # type: ignore[union-attr]
+
+    def test_collect_logs_chunked_line_handling(self) -> None:
+        class FakeStream:
+            def __init__(self, payload: bytes, chunk_size: int = 8192) -> None:
+                self.payload = memoryview(payload)
+                self.offset = 0
+                self.chunk_size = chunk_size
+                self.closed = False
+
+            def read(self, size: int) -> bytes:
+                end = min(self.offset + self.chunk_size, len(self.payload))
+                data = self.payload[self.offset : end].tobytes()
+                self.offset = end
+                return data
+
+            def readline(self) -> bytes:  # pragma: no cover - guard against regression
+                raise AssertionError("_collect_logs must not use readline()")
+
+            def close(self) -> None:
+                self.closed = True
+
+        def make_record(popen: FakePopen) -> process_module.ProcessRecord:
+            return process_module.ProcessRecord(
+                processId=f"chunked-{popen.pid}",
+                templateId="fake",
+                argv=["true"],
+                cwd=self.root,
+                pid=popen.pid,
+                starttime=None,
+                startedAt="2026-01-01T00:00:00Z",
+                popen=popen,
+            )
+
+        registry = ProcessRegistry()
+        fixed_at = "2026-01-01T00:00:00Z"
+
+        # 1 MB with no newline: exactly one truncated line, no further growth.
+        huge_stream = FakeStream(b"x" * 1_000_000)
+        huge_popen = FakePopen(pid=10)
+        huge_popen.stdout = huge_stream  # type: ignore[assignment]
+        huge_record = make_record(huge_popen)
+        with mock.patch.object(registry, "_now", return_value=fixed_at):
+            registry._collect_logs(huge_record)
+        self.assertEqual(len(huge_record.logs), 1)
+        huge_line = huge_record.logs[0]
+        self.assertEqual(huge_line["seq"], 1)
+        self.assertEqual(huge_line["stream"], "stdout")
+        self.assertEqual(huge_line["at"], fixed_at)
+        self.assertTrue(huge_line["text"].endswith("...[truncated]"))
+        self.assertLessEqual(len(huge_line["text"].encode("utf-8")), 8192)
+        self.assertTrue(huge_record.truncated)
+        self.assertEqual(huge_popen.returncode, 0)
+        self.assertTrue(huge_stream.closed)
+
+        # 1 MB with a newline: truncated first line, then normal following lines
+        # still appear individually with increasing seq values.
+        mixed_stream = FakeStream(b"y" * 1_000_000 + b"\nsecond\nthird\n")
+        mixed_popen = FakePopen(pid=11)
+        mixed_popen.stdout = mixed_stream  # type: ignore[assignment]
+        mixed_record = make_record(mixed_popen)
+        with mock.patch.object(registry, "_now", return_value=fixed_at):
+            registry._collect_logs(mixed_record)
+        self.assertEqual([line["seq"] for line in mixed_record.logs], [1, 2, 3])
+        first = mixed_record.logs[0]["text"]
+        self.assertTrue(first.endswith("...[truncated]"))
+        self.assertLessEqual(len(first.encode("utf-8")), 8192)
+        self.assertEqual(
+            [mixed_record.logs[index]["text"] for index in (1, 2)], ["second", "third"]
+        )
+        self.assertTrue(mixed_record.truncated)
+
+        # Normal multiline text (CRLF included) keeps one record per line, with
+        # trailing text before EOF preserved as a final line.
+        normal_stream = FakeStream(b"alpha\r\nbeta\nlast-without-newline")
+        normal_popen = FakePopen(pid=12)
+        normal_popen.stdout = normal_stream  # type: ignore[assignment]
+        normal_record = make_record(normal_popen)
+        with mock.patch.object(registry, "_now", return_value=fixed_at):
+            registry._collect_logs(normal_record)
+        self.assertEqual(
+            [line["text"] for line in normal_record.logs],
+            ["alpha", "beta", "last-without-newline"],
+        )
+        self.assertEqual([line["seq"] for line in normal_record.logs], [1, 2, 3])
+        self.assertFalse(normal_record.truncated)
+
+        # after=1 tail semantics remain unchanged after chunked collection.
+        snapshot = normal_record.log_snapshot(1)
+        self.assertEqual([line["seq"] for line in snapshot["lines"]], [2, 3])
+        self.assertEqual(snapshot["nextSeq"], 4)
+        self.assertEqual(snapshot["exitCode"], 0)
+        self.assertFalse(snapshot["truncated"])
 
     def test_registry_evicts_oldest_finished_only(self) -> None:
         registry = ProcessRegistry(max_records=3)

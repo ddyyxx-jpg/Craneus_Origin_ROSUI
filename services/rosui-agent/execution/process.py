@@ -42,6 +42,7 @@ CHILD_ENV_DENYLIST = ("LD_PRELOAD", "PYTHONPATH", "PYTHONHOME")
 DEFAULT_MAX_RUNNING = 8
 LOG_BUFFER_LIMIT = 2000
 MAX_LOG_LINE_BYTES = 8192
+LOG_READ_CHUNK_BYTES = 8192
 MAX_REGISTRY_RECORDS = 128
 _LOG_TRUNCATION_MARKER = "...[truncated]"
 
@@ -112,10 +113,10 @@ class ProcessRecord:
     exitCode: Optional[int] = None
     _lock: Lock = field(default_factory=Lock, repr=False)
 
-    def append_log(self, stream: str, text: str, at: str) -> None:
+    def append_log(self, stream: str, text: str, at: str, *, truncated: bool = False) -> None:
         text, line_truncated = _truncate_log_line(text)
         with self._lock:
-            if len(self.logs) == self.logs.maxlen or line_truncated:
+            if len(self.logs) == self.logs.maxlen or line_truncated or truncated:
                 self.truncated = True
             self.logs.append({"seq": self.nextSeq, "stream": stream, "text": text, "at": at})
             self.nextSeq += 1
@@ -267,10 +268,53 @@ class ProcessRegistry:
         if stream is None:
             return
         try:
-            for raw in iter(stream.readline, b""):
-                text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
-                # append_log applies the shared byte cap and truncation marker.
-                record.append_log("stdout", text.rstrip("\r\n"), self._now())
+            # Read fixed-size chunks and split lines here so a single unterminated
+            # huge line never accumulates more than one chunk in memory.
+            cutoff = MAX_LOG_LINE_BYTES - len(_LOG_TRUNCATION_MARKER.encode("utf-8"))
+            partial = bytearray()
+            line_too_long = False
+            while True:
+                chunk = stream.read(LOG_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                if isinstance(chunk, str):
+                    chunk = chunk.encode("utf-8", errors="replace")
+                start = 0
+                while start < len(chunk):
+                    newline = chunk.find(b"\n", start)
+                    end = len(chunk) if newline < 0 else newline
+                    piece = chunk[start:end]
+                    if piece:
+                        if line_too_long:
+                            # Discard the rest of an already truncated line.
+                            pass
+                        elif len(partial) + len(piece) > MAX_LOG_LINE_BYTES:
+                            room = max(0, cutoff - len(partial))
+                            partial.extend(piece[:room])
+                            del partial[cutoff:]
+                            line_too_long = True
+                        else:
+                            partial.extend(piece)
+                    if newline < 0:
+                        break
+                    if line_too_long:
+                        text = (
+                            bytes(partial).decode("utf-8", errors="ignore") + _LOG_TRUNCATION_MARKER
+                        )
+                        record.append_log("stdout", text, self._now(), truncated=True)
+                    else:
+                        text = bytes(partial).decode("utf-8", errors="replace")
+                        record.append_log("stdout", text.rstrip("\r"), self._now())
+                    partial.clear()
+                    line_too_long = False
+                    start = newline + 1
+            if partial or line_too_long:
+                if line_too_long:
+                    text = bytes(partial).decode("utf-8", errors="ignore") + _LOG_TRUNCATION_MARKER
+                    record.append_log("stdout", text, self._now(), truncated=True)
+                else:
+                    text = bytes(partial).decode("utf-8", errors="replace")
+                    record.append_log("stdout", text.rstrip("\r"), self._now())
         except (OSError, ValueError):
             pass
         finally:

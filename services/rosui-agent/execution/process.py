@@ -12,8 +12,10 @@ import os
 import signal
 import subprocess
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from threading import Lock, Thread
 from typing import Any, Callable, Optional
 
 from ..security import AgentError, canonical_path
@@ -38,6 +40,7 @@ CHILD_ENV_ALLOWLIST = (
 CHILD_ENV_PREFIXES = ("ROS_", "AMENT_", "COLCON_", "RMW_", "GAZEBO_")
 CHILD_ENV_DENYLIST = ("LD_PRELOAD", "PYTHONPATH", "PYTHONHOME")
 DEFAULT_MAX_RUNNING = 8
+LOG_BUFFER_LIMIT = 2000
 
 
 def _child_environment(plan_env: dict[str, str]) -> dict[str, str]:
@@ -88,7 +91,34 @@ class ProcessRecord:
     starttime: Optional[int]
     startedAt: str
     popen: subprocess.Popen[bytes]
+    logs: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=LOG_BUFFER_LIMIT))
+    nextSeq: int = 1
+    truncated: bool = False
     exitCode: Optional[int] = None
+    _lock: Lock = field(default_factory=Lock, repr=False)
+
+    def append_log(self, stream: str, text: str, at: str) -> None:
+        with self._lock:
+            if len(self.logs) == self.logs.maxlen:
+                self.truncated = True
+            self.logs.append({"seq": self.nextSeq, "stream": stream, "text": text, "at": at})
+            self.nextSeq += 1
+
+    def log_snapshot(self, after: int) -> dict[str, Any]:
+        with self._lock:
+            lines = [line for line in self.logs if line["seq"] > after]
+            next_seq = self.nextSeq
+            truncated = self.truncated
+        code = self.popen.poll()
+        if code is not None:
+            self.exitCode = code
+        return {
+            "lines": lines,
+            "nextSeq": next_seq,
+            "running": code is None,
+            "exitCode": code,
+            "truncated": truncated,
+        }
 
     def to_dto(self) -> dict[str, Any]:
         code = self.popen.poll()
@@ -157,6 +187,8 @@ class ProcessRegistry:
             env=child_env,
             close_fds=True,
             start_new_session=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
         )
         pid = int(popen.pid)
         record = ProcessRecord(
@@ -170,6 +202,12 @@ class ProcessRegistry:
             popen=popen,
         )
         self._processes[record.processId] = record
+        Thread(
+            target=self._collect_logs,
+            args=(record,),
+            name=f"rosui-logs-{record.processId}",
+            daemon=True,
+        ).start()
         return {
             "processId": record.processId,
             "templateId": record.templateId,
@@ -178,6 +216,42 @@ class ProcessRegistry:
             "pid": record.pid,
             "startedAt": record.startedAt,
         }
+
+    def logs(self, process_id: Any, after: int = 0) -> dict[str, Any]:
+        """Return buffered log lines with seq greater than *after*."""
+        if not isinstance(process_id, str) or not process_id:
+            raise AgentError("BAD_REQUEST", "processId must be a non-empty string")
+        if isinstance(after, bool) or not isinstance(after, int) or after < 0:
+            raise AgentError("BAD_REQUEST", "after must be a non-negative integer")
+        record = self._processes.get(process_id)
+        if record is None:
+            raise AgentError("NOT_FOUND", "processId was not found")
+        return record.log_snapshot(after)
+
+    def _collect_logs(self, record: ProcessRecord) -> None:
+        """Drain the child's merged stdout/stderr into its ring buffer."""
+        stream = getattr(record.popen, "stdout", None)
+        if stream is None:
+            return
+        try:
+            for raw in iter(stream.readline, b""):
+                text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+                record.append_log("stdout", text.rstrip("\r\n"), self._now())
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        code = record.popen.poll()
+        if code is None:
+            try:
+                code = record.popen.wait()
+            except (OSError, ValueError):
+                code = None
+        if code is not None:
+            record.exitCode = code
 
     def stop(self, process_id: Any) -> dict[str, Any]:
         if not isinstance(process_id, str) or not process_id:

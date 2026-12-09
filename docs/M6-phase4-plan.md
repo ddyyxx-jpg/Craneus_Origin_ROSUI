@@ -1,0 +1,62 @@
+# M6 Phase4 实施计划（已实现，p4-gate3 通过）
+
+> 状态：**已实现并通过 `p4-gate3`**（2026-12-09 14:31 CST，12 项串行 exit 0，HEAD `fdc09f0`）。能力与协议细节以本文与 [`docs/M6-phase4-protocol4.md`](M6-phase4-protocol4.md) 为准；M1/protocol 1、M2/protocol 2、M3/protocol 3 冻结不变。
+> 基线：**PR #10 已合并**，mergeCommit `fdc09f0ae584e4ee53032bf0a430c268899bb452`（短 `fdc09f0`，`main@fdc09f0`）；分支 `feat/m6-phase4-run`。
+> 依据：`docs/M6-落地方案.md`（Phase 4 / AC-8、AC-9）、`docs/M6-phase2-protocol2.md`、`docs/M6-phase3-protocol3.md`（附录格式与冻结边界）。
+> 发布：**Phase 4 合成单个 PR 交用户审，不 merge**；PR 尚未创建，不写死 head hash，最终 head 以 PR `headRefOid` 为准。
+
+## 1. 范围 / 非范围
+
+**范围**：一键 Build/Run（RunPanel + 工具栏 `toolbar-run`）、Visualizer RViz/Gazebo/None（`none` 产生空 argv + warning）、每节点 dry-run 启动入口（DriverNode 卡片 `driver-start` 只走 plan）、进程 stdout/stderr ring buffer 日志（`POST /api/execution/logs` 成功 `data.protocol=4`）、显式确认 + 默认 dry-run、进程组 + starttime 回收；同时修复 issues #11/#12/#13/#14（v3 `file/read` 拒绝 root 内软链、FIFO `O_NONBLOCK` 快速失败、`O_NOFOLLOW`/`fstat`/1MB；topic scan 总预算 10s/剩余超时；Phase 3 文档 HEAD/加固语义；+Topic 循环与畸形 `.rosui.json` e2e 覆盖）。
+
+**非范围**：M1/protocol 1、M2/protocol 2、M3/protocol 3 的字段与语义变更；新增 ErrorCode；GraphIR 变更；ROSWORK 源文件写入；真跑 colcon/launch/RViz/Gazebo；通用代码编辑器；DDS 抓包；SSE/WebSocket；初始画布仍 5 节点 / 1 连线。
+
+## 2. AC-8 / AC-9 完成表
+
+| AC | 验收点 | 结果 |
+|---|---|---|
+| AC-8 一键 Build/Run | 工具栏 `toolbar-run` 聚焦并展开 RunPanel；build/launch 走 plan →（显式确认）→ start → `execution/logs` 轮询；Visualizer 三选 RViz/Gazebo/None，`none` 空 argv + warning；默认 dry-run 只预览 argv，不启动进程 | ✅ 已实现，m6-run 6/6 覆盖 |
+| AC-9 每节点启动 | DriverNode 卡片 `driver-start` 提供 dry-run plan 入口（toast `dry-run argv: ros2 run`）；禁用驱动不参与启动；真执行/Stop 仍在 RunPanel；进程独立 PGID，starttime 校验回收，`ps`/`/proc` 无残留；不写 ROSWORK | ✅ 已实现，m6-nodes 7/7 覆盖 |
+
+## 3. 交付清单
+
+- 前端：`apps/web/src/execution/{RunPanel.tsx,model.ts,RunPanel.test.tsx,model.test.ts}`、`apps/web/src/services/m2Client.ts`（`ExecutionLogsData.protocol: 4`）、`apps/web/src/App.tsx`（`toolbar-run`）、`apps/web/src/workspace/{mockTransport.ts,mockTransport.test.ts}`。
+- 后端：`services/rosui-agent/api/execution_routes.py`（`POST /api/execution/logs`）、`services/rosui-agent/execution/{process.py,templates.py}`（ring buffer、日志抓取、PGID + starttime 回收）。
+- 测试：`e2e/{m6-run.spec.ts,m6-nodes.spec.ts,binding.spec.ts}`；issues #11–#14 相关 `services/rosui-agent/api/v3_routes.py`、`scanner/topic_scanner.py` 与单测。
+- 文档：`docs/M6-phase4-plan.md`、`docs/M6-phase4-protocol4.md`、`docs/reviews/M6-phase4-acceptance.md`、`README.md`、`docs/backlog.md`。
+
+## 4. 安全边界
+
+- 默认 dry-run：未带显式确认只返回 plan；真执行需前端设置 opt-out + `run-confirm-accept` + `allowExecute=true`；未真跑 colcon/launch。
+- 进程隔离：`start_new_session` 独立 PGID，`/proc` starttime 校验后回收；重复 argv+cwd 与并发上限（8）守卫；子进程 env 白名单。
+- 日志仅内存 ring buffer（上限 2000 行），`truncated=true` 表示已有行被丢弃；agent 重启后进程与日志不持久化。
+- v3 加固：root 内软链一律 `PATH_ESCAPE`；FIFO 以 `O_NONBLOCK` 快速失败；`O_NOFOLLOW` + `fstat(S_ISREG)` + 1MB 复核；topic scan 总预算 10s / 每 topic 剩余超时；不写 ROSWORK。
+- token 仍由 dispatch 校验，不进前端 bundle；不新增 ErrorCode，错误复用既有 9 个。
+
+## 5. 门禁 `p4-gate3`（权威）
+
+2026-12-09 14:31 CST，12 项串行 exit 0，HEAD `fdc09f0`。
+
+| 项 | 结果 |
+|---|---|
+| `corepack pnpm build` | 0（Vite 241 modules，1.13s） |
+| `corepack pnpm check` | 0（IR 5/5） |
+| vitest | 34 files / 198 tests |
+| Python agent / project / root | 99（98 passed + 1 skipped）/ 23 / 122（121 passed + 1 skipped） |
+| `python3 -m py_compile` | 8 |
+| `server.py --help` | 0 |
+| 默认全量 e2e | 84 tests → 82 passed + 2 skipped + 0 failed（2.3m） |
+| 重点 spec | binding 5/5、m6-run 6/6、m6-nodes 7/7、lod 5/5 |
+| 隔离 perf | 2 passed（full 698.7ms / placeholder 290.4ms，dragAvg 0.015/0.015） |
+| `git diff --check` | 0 |
+| 端口/进程 | 干净 |
+| 初始画布 | 5 节点 / 1 连线 |
+
+## 6. 风险
+
+- 低风险 P2：日志 ring buffer 仅内存、2000 行上限，超出即 `truncated=true`；真执行默认 dry-run，未真跑 colcon/launch；per-node Stop 仍走 RunPanel（卡片 start 为 dry-run plan 入口）；product “用户已编辑时忽略迟到 init” 是另行评估项。
+- Phase 4 PR 尚未创建，最终 head 以 PR `headRefOid` 为准。
+
+## 7. 发布方式
+
+S1–S6 合成**单个 Phase 4 PR**，交用户审，**不 merge**；未经当前对话明确授权不 push。

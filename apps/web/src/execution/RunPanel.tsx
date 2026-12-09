@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import type { ApiEnvelope, ErrorCode } from '../services/agentClient';
-import type { StopExecutionData } from '../services/m2Client';
+import type { ExecutionLogsData, StopExecutionData } from '../services/m2Client';
 import type { M2Settings } from '../settings';
 import {
   RUN_TEMPLATES,
@@ -10,7 +10,9 @@ import {
   capabilities,
   describeEnvelopeError,
   effectiveDryRun,
+  createLogPollGate,
   INITIAL_RUN_SNAPSHOT,
+  nextLogCursor,
   planView,
   processExited,
   processView,
@@ -47,6 +49,41 @@ export function stopFailureState(envelope: ApiEnvelope<StopExecutionData>): Part
 export function RunPanel(props: RunPanelProps) {
   const { root, settings, client } = props;
   const [snapshot, setSnapshot] = useState<RunSnapshot>(INITIAL_RUN_SNAPSHOT);
+  const processRef = useRef(snapshot.process);
+  processRef.current = snapshot.process;
+  // 慢轮询可能与定时器下一跳重叠；同一游标只允许一个在途请求，避免重复追加。
+  const logsPollGateRef = useRef<ReturnType<typeof createLogPollGate<ApiEnvelope<ExecutionLogsData>>> | null>(null);
+  if (!logsPollGateRef.current) logsPollGateRef.current = createLogPollGate<ApiEnvelope<ExecutionLogsData>>();
+
+  const applyLogs = useCallback((envelope: ApiEnvelope<ExecutionLogsData>): boolean => {
+    if (!envelope.ok) return false;
+    const { lines, nextSeq, running, exitCode } = envelope.data;
+    setSnapshot((current) => ({
+      ...current,
+      logs: [...current.logs, ...lines.map((line) => ({ ...line }))].slice(-500),
+      logCursor: nextLogCursor(current.logCursor, nextSeq),
+      exitCode: running ? null : exitCode,
+      ...(current.phase === 'running' && !running
+        ? { phase: 'idle' as const, process: null }
+        : {}),
+    }));
+    return lines.length > 0;
+  }, []);
+
+  const refreshLogs = useCallback(async (): Promise<boolean> => {
+    const process = processRef.current;
+    const gate = logsPollGateRef.current;
+    if (!process || !gate) return false;
+    try {
+      const envelope = await gate.run(() => client.executionLogs({
+        processId: process.processId,
+        after: snapshot.logCursor,
+      }));
+      return envelope === null ? false : applyLogs(envelope);
+    } catch {
+      return false;
+    }
+  }, [applyLogs, client, snapshot.logCursor]);
 
   const refreshProcesses = useCallback(async () => {
     const envelope = await client.listProcesses();
@@ -79,11 +116,21 @@ export function RunPanel(props: RunPanelProps) {
 
   useEffect(() => {
     if (snapshot.phase !== 'running') return;
+    let active = true;
+    const tick = async (): Promise<void> => {
+      const hadLines = await refreshLogs();
+      if (!active) return;
+      if (hadLines) await refreshProcesses();
+    };
+    void tick();
     const timer = setInterval(() => {
-      void refreshProcesses();
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [snapshot.phase, refreshProcesses]);
+      void tick();
+    }, 500);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [refreshLogs, refreshProcesses, snapshot.phase]);
 
   function updateField<K extends keyof RunFormValues>(key: K, value: RunFormValues[K]): void {
     setSnapshot((current) => ({
@@ -91,6 +138,9 @@ export function RunPanel(props: RunPanelProps) {
       form: { ...current.form, [key]: value },
       plan: null,
       process: null,
+      logs: [],
+      logCursor: 0,
+      exitCode: null,
       error: null,
       errorCode: null,
       phase: current.phase === 'error' ? 'idle' : current.phase,
@@ -161,6 +211,9 @@ export function RunPanel(props: RunPanelProps) {
         phase: 'running',
         process: started,
         plan: { ...current.plan!, effectiveDryRun: false },
+        logs: [],
+        logCursor: 0,
+        exitCode: null,
         output: appendOutput(current.output, [
           `process ${started.processId} pid=${started.pid} started`,
         ]),
@@ -191,10 +244,12 @@ export function RunPanel(props: RunPanelProps) {
         phase: 'idle',
         process: null,
         plan: null,
+        exitCode: envelope.data.exitCode,
         output: appendOutput(current.output, [
           `process ${process.processId} stopped exitCode=${String(envelope.data.exitCode)}`,
         ]),
       }));
+      processRef.current = null;
       await refreshProcesses();
     } catch (error) {
       setSnapshot((current) => ({
@@ -378,6 +433,35 @@ export function RunPanel(props: RunPanelProps) {
       </div>
 
       <pre data-testid="run-output">{snapshot.output}</pre>
+      <div
+        className="m2-run-log"
+        data-testid="run-log"
+        data-exit-code={snapshot.exitCode === null ? undefined : String(snapshot.exitCode)}
+      >
+        {snapshot.logs.length === 0 ? (
+          <div className="m2-run-log-empty" data-testid="run-log-empty">no log lines yet</div>
+        ) : (
+          snapshot.logs.map((line) => (
+            <div
+              className="m2-run-log-line"
+              data-testid="run-log-line"
+              data-seq={line.seq}
+              data-stream={line.stream}
+              key={line.seq}
+            >
+              <span data-testid="run-log-line-seq">{line.seq}</span>
+              <span data-testid="run-log-line-stream">{line.stream}</span>
+              <span data-testid="run-log-line-text">{line.text}</span>
+              <span data-testid="run-log-line-at">{line.at}</span>
+            </div>
+          ))
+        )}
+        {snapshot.exitCode !== null ? (
+          <div className="m2-run-log-exit" data-testid="run-log-exit">
+            exitCode={snapshot.exitCode}
+          </div>
+        ) : null}
+      </div>
       {snapshot.error !== null && (
         <div
           className="m2-run-error"

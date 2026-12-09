@@ -205,6 +205,7 @@ export function App() {
   }, []);
   const [paramWriteEntries, setParamWriteEntries] = useState<ParamWriteEntry[]>([]);
   const [paramWriteOpen, setParamWriteOpen] = useState(false);
+  const runPanelRef = useRef<HTMLDivElement>(null);
 
   // T-032：历史/剪贴板放在 ref 里，状态变化不触发画布 effect 重建。
   const historyRef = useRef<SnapshotState>(createSnapshotState());
@@ -1262,6 +1263,16 @@ export function App() {
       >
         加载图
       </button>
+      <button
+        type="button"
+        data-testid="toolbar-run"
+        onClick={() => {
+          runPanelRef.current?.scrollIntoView({ block: 'nearest' });
+          runPanelRef.current?.focus();
+        }}
+      >
+        Build / Run
+      </button>
       <input
         ref={fileInputRef}
         type="file"
@@ -1346,9 +1357,11 @@ export function App() {
           />
           {irPanel}
           <SettingsPanel settings={m2Settings} onChange={setM2Settings} />
-          {activeWorkspace ? (
-            <RunPanel root={activeWorkspace.path} settings={m2Settings} client={m2Client} />
-          ) : null}
+          <div ref={runPanelRef} tabIndex={-1}>
+            {activeWorkspace ? (
+              <RunPanel root={activeWorkspace.path} settings={m2Settings} client={m2Client} />
+            ) : null}
+          </div>
           <ParamWriteDialog
             open={paramWriteOpen}
             source={paramWriteEntries}

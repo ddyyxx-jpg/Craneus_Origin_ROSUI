@@ -12,7 +12,9 @@ import type {
 import { DEFAULT_M2_SETTINGS, type M2Settings } from '../settings';
 import {
   appendOutput,
+  createLogPollGate,
   INITIAL_RUN_SNAPSHOT,
+  nextLogCursor,
   processExited,
   RUN_TEMPLATES,
   RUN_VISUALIZERS,
@@ -45,9 +47,18 @@ const startedData: Extract<StartExecutionData, { dryRun: false }> = {
 function client(overrides: Partial<Parameters<typeof RunPanel>[0]['client']> = {}) {
   return {
     planExecution: () => Promise.resolve({ ok: true, data: planData } as ApiEnvelope<PlanExecutionData>),
-    startExecution: () => Promise.resolve({ ok: true, data: planData } as ApiEnvelope<StartExecutionData>),
+    startExecution: () => Promise.resolve({ ok: true, data: startedData } as ApiEnvelope<StartExecutionData>),
     stopExecution: () => Promise.resolve({ ok: true, data: { protocol: 2, processId: 'p-1', stopped: true, exitCode: 0 } } as ApiEnvelope<StopExecutionData>),
     listProcesses: () => Promise.resolve({ ok: true, data: { protocol: 2, processes: [] } } as ApiEnvelope<ListProcessesData>),
+    executionLogs: () => Promise.resolve({ ok: true, data: {
+      protocol: 4,
+      processId: 'p-1',
+      lines: [],
+      nextSeq: 0,
+      running: true,
+      exitCode: null,
+      truncated: false,
+    } } as ApiEnvelope<import('../services/m2Client').ExecutionLogsData>),
     ...overrides,
   };
 }
@@ -77,6 +88,8 @@ describe('RunPanel', () => {
       'run-process-argv',
       'run-processes',
       'run-output',
+      'run-log',
+      'run-log-empty',
     ]) {
       expect(html).toContain(`data-testid="${testId}"`);
     }
@@ -96,6 +109,7 @@ describe('RunPanel', () => {
     expect(html).toContain('<option value="visualizer"');
     expect(html).not.toContain('<option value="rviz"');
     expect(html).not.toContain('<option value="gazebo"');
+    expect(html).not.toContain('<option value="none"');
   });
 
   it('shows live mode without confirm or write-disabled banner until a plan exists', () => {
@@ -109,7 +123,7 @@ describe('RunPanel', () => {
 
   it('exposes the frozen visualizer choices in the model', () => {
     expect(RUN_TEMPLATES).toHaveLength(4);
-    expect(RUN_VISUALIZERS.map((item) => item.id)).toEqual(['rviz', 'gazebo']);
+    expect(RUN_VISUALIZERS.map((item) => item.id)).toEqual(['rviz', 'gazebo', 'none']);
   });
 
   it('keeps a running process and reports an error when stop returns stopped=false', () => {
@@ -157,5 +171,33 @@ describe('RunPanel', () => {
       process: null,
       output: 'process p-1 started\nprocess p-1 exited exitCode=7',
     });
+  });
+
+  it('treats backend nextSeq as next-to-assign across multiple log polls', () => {
+    // 后端 nextSeq=下一条待分配序号：6 条日志 => nextSeq=7，游标应为 6。
+    let cursor = 0;
+    const afterValues: number[] = [];
+    for (let round = 0; round < 4; round += 1) {
+      afterValues.push(cursor);
+      const emitted = cursor + 2;
+      const nextSeq = emitted + 1;
+      cursor = nextLogCursor(cursor, nextSeq);
+      expect(cursor).toBe(emitted);
+    }
+    expect(afterValues).toEqual([0, 2, 4, 6]);
+    expect(cursor).toBe(8);
+    expect(nextLogCursor(6, 3)).toBe(6);
+  });
+
+  it('rejects a second in-flight log poll until the first settles', async () => {
+    const gate = createLogPollGate<number>();
+    let resolveFirst: ((value: number) => void) | undefined;
+    const first = gate.run(() => new Promise<number>((resolve) => { resolveFirst = resolve; }));
+    expect(gate.busy).toBe(true);
+    expect(await gate.run(() => Promise.resolve(2))).toBeNull();
+    resolveFirst?.(1);
+    expect(await first).toBe(1);
+    expect(gate.busy).toBe(false);
+    expect(await gate.run(() => Promise.resolve(2))).toBe(2);
   });
 });

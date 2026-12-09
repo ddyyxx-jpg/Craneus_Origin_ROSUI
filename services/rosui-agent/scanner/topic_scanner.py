@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from typing import Any
 
 from ..security import canonical_path
@@ -19,6 +20,7 @@ from .types import QoS, TopicEndpoint, TopicInfo
 
 LOGGER = logging.getLogger(__name__)
 _TIMEOUT_SECONDS = 5
+_SCAN_BUDGET_SECONDS = 10
 _MAX_TOPICS = 64
 _MAX_OUTPUT_BYTES = 1024 * 1024
 
@@ -217,10 +219,26 @@ def qos_compatibility(pub: QoS, sub: QoS) -> tuple[bool, list[str]]:
 
 
 def scan_topics(
-    root: str, topics: list[str] | None = None
+    root: str,
+    topics: list[str] | None = None,
+    *,
+    budget_seconds: float | None = None,
+    clock: Any = time.monotonic,
 ) -> dict[str, Any]:
-    """Return protocol-3 topic scan data; CLI is optional and never fatal."""
+    """Return protocol-3 topic scan data; CLI is optional and never fatal.
+
+    The whole scan (listing plus per-topic ``ros2 topic info`` calls) is
+    bounded by *budget_seconds* (default ``_SCAN_BUDGET_SECONDS``).  Each
+    subprocess timeout is capped by the remaining budget so 64 slow topics
+    cannot serialise into minutes.  When the budget is exhausted, collected
+    topics are returned with a warning instead of starting more work.
+    """
     root = canonical_path(root)
+    budget = _SCAN_BUDGET_SECONDS if budget_seconds is None else budget_seconds
+    deadline = clock() + budget
+
+    def remaining() -> float:
+        return max(0.0, deadline - clock())
     warnings: list[str] = []
     source = "unavailable"
     result: dict[str, Any] = {
@@ -255,9 +273,13 @@ def scan_topics(
         warnings.append("ros2 not found on PATH; topic data unavailable")
         return result
     try:
+        list_timeout = min(_TIMEOUT_SECONDS, remaining())
+        if list_timeout <= 0:
+            warnings.append("scan budget exhausted after 0 topics")
+            return result
         listing = subprocess.run(
             [ros2, "topic", "list", "-t"],
-            timeout=_TIMEOUT_SECONDS,
+            timeout=list_timeout,
             capture_output=True,
             text=True,
             check=False,
@@ -300,11 +322,15 @@ def scan_topics(
             warnings.append(f"requested topic not found: {name}")
             continue
         resolved.append(name)
-    for name in resolved:
+    for index, name in enumerate(resolved):
+        topic_timeout = min(_TIMEOUT_SECONDS, remaining())
+        if topic_timeout <= 0:
+            warnings.append(f"scan budget exhausted after {index} topics")
+            break
         try:
             proc = subprocess.run(
                 [ros2, "topic", "info", "--verbose", name],
-                timeout=_TIMEOUT_SECONDS,
+                timeout=topic_timeout,
                 capture_output=True,
                 text=True,
                 check=False,

@@ -11,7 +11,7 @@ import type {
 import type { M2Settings } from '../settings';
 
 export type RunTemplateId = 'build' | 'launch' | 'node' | 'visualizer';
-export type VisualizerId = 'rviz' | 'gazebo';
+export type VisualizerId = 'rviz' | 'gazebo' | 'none';
 
 export const RUN_TEMPLATES: ReadonlyArray<{
   id: RunTemplateId;
@@ -29,6 +29,7 @@ export const RUN_VISUALIZERS: ReadonlyArray<{
 }> = [
   { id: 'rviz', label: 'rviz' },
   { id: 'gazebo', label: 'gazebo' },
+  { id: 'none', label: 'None' },
 ];
 
 export type RunPhase =
@@ -73,6 +74,13 @@ export interface RunProcessView {
   startedAt: string;
 }
 
+export interface ExecutionLogView {
+  seq: number;
+  stream: string;
+  text: string;
+  at: string;
+}
+
 export interface RunSnapshot {
   phase: RunPhase;
   form: RunFormValues;
@@ -80,6 +88,9 @@ export interface RunSnapshot {
   process: RunProcessView | null;
   processes: RunProcessView[];
   output: string;
+  logs: ExecutionLogView[];
+  logCursor: number;
+  exitCode: number | null;
   error: string | null;
   errorCode: ErrorCode | null;
 }
@@ -91,6 +102,9 @@ export const INITIAL_RUN_SNAPSHOT: RunSnapshot = Object.freeze({
   process: null,
   processes: [],
   output: '',
+  logs: [],
+  logCursor: 0,
+  exitCode: null,
   error: null,
   errorCode: null,
 });
@@ -193,6 +207,30 @@ export function processExited(
   };
 }
 
+/** 后端 nextSeq 是“下一条待分配序号”；最后已消费 seq 是 nextSeq - 1。 */
+export function nextLogCursor(currentCursor: number, nextSeq: number): number {
+  return Math.max(currentCursor, nextSeq - 1);
+}
+
+/** 单个运行面板的日志轮询门：在途请求未 settle 前拒绝重复触发。 */
+export function createLogPollGate<T>() {
+  let busy = false;
+  return {
+    get busy(): boolean {
+      return busy;
+    },
+    async run(task: () => Promise<T>): Promise<T | null> {
+      if (busy) return null;
+      busy = true;
+      try {
+        return await task();
+      } finally {
+        busy = false;
+      }
+    },
+  };
+}
+
 export function appendOutput(previous: string, lines: string[]): string {
   const next = [...previous.split('\n').filter((line) => line.length > 0), ...lines];
   return next.slice(-200).join('\n');
@@ -215,4 +253,5 @@ export interface ExecutionClient {
   startExecution: M2Client['startExecution'];
   stopExecution: M2Client['stopExecution'];
   listProcesses: M2Client['listProcesses'];
+  executionLogs: M2Client['executionLogs'];
 }

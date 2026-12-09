@@ -15,7 +15,7 @@ from typing import Any
 from ..security import AgentError, canonical_path, check_relative_path
 
 TEMPLATE_IDS = ("build", "launch", "node", "visualizer")
-VISUALIZER_IDS = ("rviz", "gazebo")
+VISUALIZER_IDS = ("rviz", "gazebo", "none")
 
 # Reject shell metacharacters, whitespace, globbing, redirections, quoting,
 # substitution, NUL/control bytes and comment markers in any user-supplied
@@ -64,9 +64,11 @@ def plan_execution(
         if visual == "rviz":
             argv = ["rviz2"]
             warnings.append("rviz defaults are used; pass a launch file via the launch template for custom config")
-        else:
+        elif visual == "gazebo":
             argv = ["gazebo"]
             warnings.append("gazebo is started without a world; supply a world through the launch template")
+        else:
+            warnings.append("visualizer 'none' produces no command; it cannot be executed")
 
     argv = _resolve_executable(argv, warnings)
     env = _plan_env(root)
@@ -137,7 +139,7 @@ def _launch_file(value: Any) -> str:
 
 def _visualizer(value: Any) -> str:
     if not isinstance(value, str) or value not in VISUALIZER_IDS:
-        raise AgentError("BAD_REQUEST", "visualizer must be 'rviz' or 'gazebo'")
+        raise AgentError("BAD_REQUEST", "visualizer must be 'rviz', 'gazebo' or 'none'")
     return value
 
 

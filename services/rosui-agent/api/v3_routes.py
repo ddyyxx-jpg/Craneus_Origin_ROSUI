@@ -99,7 +99,11 @@ def _topics(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
         ):
             raise AgentError("BAD_REQUEST", "topics must be a list of names")
     try:
-        result = scan_topics(root, requested)
+        result = scan_topics(
+            root,
+            requested,
+            budget_seconds=options.get("scanBudgetSeconds"),
+        )
     except (OSError, ValueError, TypeError):
         raise AgentError("SCAN_FAILED", "topic scan failed")
     return {"protocol": _PROTOCOL, "root": root, **result}
@@ -119,7 +123,21 @@ def _file_read(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
         raise AgentError("BAD_REQUEST", f"maxLines must be between 1 and {_MAX_LINES}")
 
     resolved = ensure_allowed_root(value, options.get("allowedRoots", []))
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    # Reject symlinks on the *original* path before canonicalisation: even an
+    # in-root symlink pointing at a readable regular file must stay unreadable
+    # ("symlink files are not readable"), so lstat runs on the caller's path.
+    try:
+        original_info = os.lstat(value)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise AgentError("PATH_ESCAPE", "symlink files are not readable") from exc
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            raise AgentError("NOT_FOUND", "file does not exist") from exc
+        raise AgentError("NOT_FOUND", "file is not readable") from exc
+    if stat.S_ISLNK(original_info.st_mode):
+        raise AgentError("PATH_ESCAPE", "symlink files are not readable")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(resolved, flags)
     except OSError as exc:
@@ -129,6 +147,9 @@ def _file_read(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
             raise AgentError("NOT_FOUND", "file does not exist") from exc
         raise AgentError("NOT_FOUND", "file is not readable") from exc
     try:
+        # O_NONBLOCK keeps FIFO/device opens from blocking; fstat before any
+        # read rejects those special files immediately (regular reads are
+        # unaffected by O_NONBLOCK on POSIX).
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise AgentError("NOT_FOUND", "file does not exist")

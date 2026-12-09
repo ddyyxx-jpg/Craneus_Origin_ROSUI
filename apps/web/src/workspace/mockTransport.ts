@@ -11,6 +11,7 @@ import type {
   WorkspaceSnapshot,
 } from '../services/agentClient';
 import type {
+  ExecutionLogsData,
   ListProcessesData,
   PlanExecutionData,
   PreviewParamWriteData,
@@ -404,8 +405,8 @@ function executionPlan(body: Record<string, unknown>): ExecutionPlanResult {
       argv = ['ros2', 'run', body.packageName, body.nodeName];
       break;
     case 'visualizer':
-      if (body.visualizer !== 'rviz' && body.visualizer !== 'gazebo') return { error: 'BAD_REQUEST' };
-      argv = [body.visualizer === 'rviz' ? 'rviz2' : 'gazebo'];
+      if (body.visualizer !== 'rviz' && body.visualizer !== 'gazebo' && body.visualizer !== 'none') return { error: 'BAD_REQUEST' };
+      argv = body.visualizer === 'none' ? [] : [body.visualizer === 'rviz' ? 'rviz2' : 'gazebo'];
       break;
     default:
       return { error: 'BAD_REQUEST' };
@@ -418,12 +419,23 @@ function executionPlan(body: Record<string, unknown>): ExecutionPlanResult {
       cwd: body.workspaceRoot,
       env: {},
       dryRun: true,
-      warnings: [],
+      warnings: body.templateId === 'visualizer' && body.visualizer === 'none'
+        ? ['none: no visualizer will be started']
+        : [],
     },
   };
 }
 
 const MOCK_PROCESSES: ProcessInfo[] = [];
+const MOCK_PROCESS_START_MS = new Map<string, number>();
+
+const MOCK_LOG_TEMPLATES: readonly (readonly [string, string])[] = [
+  ['stdout', 'mock: process started'],
+  ['stderr', 'mock: launching node'],
+  ['stdout', 'mock: heartbeat 1'],
+  ['stdout', 'mock: heartbeat 2'],
+  ['stderr', 'mock: waiting for shutdown'],
+];
 
 export interface MockAgentTransport extends AgentTransport {
   readonly calls: AgentEnvelopeCall[];
@@ -612,6 +624,7 @@ export function createMockAgentTransport(): MockAgentTransport {
           running: true,
           exitCode: null,
         });
+        MOCK_PROCESS_START_MS.set(processId, Date.now());
         return Promise.resolve(success(data) as ApiEnvelope<T>);
       }
       if (path === '/api/execution/stop' && isRecord(body)) {
@@ -640,7 +653,58 @@ export function createMockAgentTransport(): MockAgentTransport {
         }
         process.running = false;
         process.exitCode = 0;
+        MOCK_PROCESS_START_MS.delete(processId);
         const data: StopExecutionData = { protocol: 2, processId, stopped: true, exitCode: 0 };
+        return Promise.resolve(success(data) as ApiEnvelope<T>);
+      }
+      if (path === '/api/execution/logs' && isRecord(body)) {
+        const processId = body.processId;
+        const after = body.after ?? 0;
+        const now = Date.now();
+        if (
+          typeof processId !== 'string' ||
+          typeof after !== 'number' ||
+          !Number.isInteger(after) ||
+          after < 0 ||
+          now < 0
+        ) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'BAD_REQUEST', message: 'mock: invalid execution logs request' },
+          });
+        }
+        const process = MOCK_PROCESSES.find((item) => item.processId === processId);
+        if (!process) {
+          return Promise.resolve({
+            ok: false,
+            error: { code: 'NOT_FOUND', message: 'mock: process not found' },
+          });
+        }
+        const startedAt = MOCK_PROCESS_START_MS.get(processId) ?? 0;
+        const emitted = Math.min(
+          MOCK_LOG_TEMPLATES.length,
+          Math.floor((now - startedAt) / 300) + 1,
+        );
+        const running = process.running && emitted < MOCK_LOG_TEMPLATES.length;
+        const exitCode = running ? null : process.running ? null : process.exitCode;
+        const lines = MOCK_LOG_TEMPLATES.slice(Math.min(after, emitted), emitted).map(
+          ([stream, text], index) => ({
+            seq: Math.min(after, emitted) + index + 1,
+            stream,
+            text,
+            at: new Date(startedAt + (Math.min(after, emitted) + index) * 300).toISOString(),
+          }),
+        );
+        const data: ExecutionLogsData = {
+          protocol: 4,
+          processId,
+          lines,
+          // 与后端 process.py 一致：nextSeq 表示下一条待分配序号（last seq + 1）。
+          nextSeq: Math.max(after, emitted) + 1,
+          running,
+          exitCode,
+          truncated: false,
+        };
         return Promise.resolve(success(data) as ApiEnvelope<T>);
       }
       if (path === '/api/execution/processes') {

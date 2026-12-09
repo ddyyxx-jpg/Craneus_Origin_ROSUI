@@ -38,6 +38,7 @@ class FakePopen:
         self.killed = False
         self.terminated = terminated
         self.calls: list[tuple] = []
+        self.stdout = None
 
     def poll(self) -> int | None:
         return self.returncode
@@ -68,6 +69,7 @@ class ExecutionRouteTest(unittest.TestCase):
                 "POST /api/execution/start",
                 "POST /api/execution/stop",
                 "GET /api/execution/processes",
+                "POST /api/execution/logs",
             ),
         )
         unknown = handle_execution_request("GET", "/api/execution/nope", None, options=self.options)
@@ -369,6 +371,102 @@ class ExecutionRouteTest(unittest.TestCase):
         self.assertTrue(first["ok"])
         self.assertEqual(duplicate["error"]["code"], "WRITE_DISABLED")
         self.assertEqual(capacity["error"]["code"], "WRITE_DISABLED")
+
+    def test_logs_buffer_tail_ring_and_exit_code(self) -> None:
+        registry = ProcessRegistry()
+        options = {**self.options, "processRegistry": registry}
+        script = (
+            "import sys;"
+            "[(print(f'line-{i}', flush=True), print(f'err-{i}', file=sys.stderr, flush=True)) "
+            "for i in range(3)]"
+        )
+        started = registry.start("python", [sys.executable, "-c", script], self.root, {})
+        process_id = started["processId"]
+        deadline = 10.0
+        import time
+
+        start = time.monotonic()
+        while time.monotonic() - start < deadline:
+            snapshot = registry.logs(process_id)
+            if len(snapshot["lines"]) >= 6 and not snapshot["running"]:
+                break
+            time.sleep(0.02)
+        self.assertFalse(snapshot["running"])
+        self.assertEqual(snapshot["exitCode"], 0)
+        self.assertEqual(len(snapshot["lines"]), 6)
+        self.assertEqual([line["seq"] for line in snapshot["lines"]], [1, 2, 3, 4, 5, 6])
+        self.assertTrue(all(line["stream"] == "stdout" for line in snapshot["lines"]))
+        self.assertTrue(all(line["at"].endswith("Z") for line in snapshot["lines"]))
+        texts = [line["text"] for line in snapshot["lines"]]
+        self.assertEqual(texts[:2], ["line-0", "err-0"])
+        self.assertFalse(snapshot["truncated"])
+
+        tail = registry.logs(process_id, after=4)
+        self.assertEqual([line["seq"] for line in tail["lines"]], [5, 6])
+        self.assertEqual(tail["nextSeq"], 7)
+
+        response = handle_execution_request(
+            "POST", "/api/execution/logs", {"processId": process_id, "after": 4}, options=options
+        )
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["data"]["protocol"], 4)
+        self.assertEqual(response["data"]["processId"], process_id)
+        self.assertEqual(len(response["data"]["lines"]), 2)
+        self.assertFalse(response["data"]["running"])
+
+        for bad in (
+            {"processId": "", "after": 0},
+            {"processId": 123},
+            {"processId": process_id, "after": -1},
+            {"processId": process_id, "after": "2"},
+            {"processId": process_id, "after": True},
+        ):
+            result = handle_execution_request("POST", "/api/execution/logs", bad, options=options)
+            self.assertEqual(result["error"]["code"], "BAD_REQUEST", bad)
+        missing = handle_execution_request(
+            "POST", "/api/execution/logs", {"processId": "missing"}, options=options
+        )
+        self.assertEqual(missing["error"]["code"], "NOT_FOUND")
+
+    def test_logs_ring_buffer_truncates(self) -> None:
+        registry = ProcessRegistry(popen_factory=lambda *a, **k: FakePopen(pid=7777))
+        with mock.patch.object(process_module, "read_starttime", return_value=1234):
+            started = registry.start("fake", ["true"], self.root, {})
+        process_id = started["processId"]
+        record = registry._processes[process_id]
+        for index in range(process_module.LOG_BUFFER_LIMIT + 10):
+            record.append_log("stdout", f"line-{index}", "2026-01-01T00:00:00Z")
+        snapshot = registry.logs(process_id)
+        self.assertTrue(snapshot["truncated"])
+        self.assertEqual(len(snapshot["lines"]), process_module.LOG_BUFFER_LIMIT)
+        self.assertEqual(snapshot["lines"][0]["seq"], 11)
+        self.assertEqual(snapshot["nextSeq"], process_module.LOG_BUFFER_LIMIT + 11)
+
+    def test_visualizer_none_plan_and_start_rejected(self) -> None:
+        planned = self._plan("visualizer", visualizer="none")
+        self.assertTrue(planned["ok"])
+        self.assertEqual(planned["data"]["protocol"], 2)
+        self.assertEqual(planned["data"]["argv"], [])
+        self.assertTrue(any("none" in warning for warning in planned["data"]["warnings"]))
+
+        fake = FakePopen(pid=9999)
+        calls: list[tuple] = []
+        registry = ProcessRegistry(popen_factory=lambda *a, **k: (calls.append((a, k)), fake)[1])
+        options = {**self.options, "processRegistry": registry}
+        rejected = handle_execution_request(
+            "POST",
+            "/api/execution/start",
+            {
+                "workspaceRoot": self.root,
+                "templateId": "visualizer",
+                "visualizer": "none",
+                "dryRun": False,
+                "allowExecute": True,
+            },
+            options=options,
+        )
+        self.assertEqual(rejected["error"]["code"], "BAD_REQUEST")
+        self.assertEqual(calls, [])
 
     def test_read_starttime_parses_proc_stat(self) -> None:
         stat = "4242 (demo proc) S 1 1 1 0 -1 0 0 0 0 0 0 1234 10 20 0 0 0 0 7777\n"

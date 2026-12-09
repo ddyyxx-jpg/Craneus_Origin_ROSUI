@@ -439,9 +439,25 @@ const MOCK_LOG_TEMPLATES: readonly string[] = [
   'mock: waiting for shutdown',
 ];
 
-/** 后端环形缓冲为 2000 行；extra 用于测试 e2e 展示上限与截断提示。 */
+/** 后端环形缓冲为 2000 行；initiallyVisible 控制 burst 首轮可见行数，用于 e2e 尾部窗口断言。 */
+export const MOCK_LOG_RING_CAPACITY = 2000;
+export const MOCK_LOG_LINE_MAX_BYTES = 8192;
+
 export function mockBurstLine(seq: number): string {
   return `mock: burst line ${seq}`;
+}
+
+/** 模拟后端对单行日志的字节上限：超限文本按 UTF-8 截到 8192B 内并标记截断。 */
+export function truncateMockLogLine(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.byteLength <= MOCK_LOG_LINE_MAX_BYTES) return text;
+  const suffix = '…[truncated by mock]';
+  const budget = MOCK_LOG_LINE_MAX_BYTES - new TextEncoder().encode(suffix).byteLength;
+  const slice = bytes.slice(0, budget);
+  let cut = slice.length;
+  while (cut > 0 && (slice[cut - 1]! & 0xc0) === 0x80) cut -= 1;
+  const head = new TextDecoder().decode(slice.subarray(0, cut));
+  return `${head}${suffix}`;
 }
 
 export interface MockAgentTransport extends AgentTransport {
@@ -468,6 +484,7 @@ export function createMockAgentTransport(): MockAgentTransport {
         __rosuiM2NextError?: { code?: unknown; message?: unknown };
         __rosuiM2NextTruncated?: boolean;
         __rosuiM2LogBurst?: unknown;
+        __rosuiM2LongLine?: unknown;
       };
       const nextError = globals.__rosuiM2NextError;
       if (nextError) {
@@ -689,35 +706,47 @@ export function createMockAgentTransport(): MockAgentTransport {
             error: { code: 'NOT_FOUND', message: 'mock: process not found' },
           });
         }
-        const startedAt = MOCK_PROCESS_START_MS.get(processId) ?? 0;
+        const startMs = MOCK_PROCESS_START_MS.get(processId) ?? now;
         const isBurst = typeof globals.__rosuiM2LogBurst === 'number';
         const burst = isBurst ? Math.max(0, Math.trunc(globals.__rosuiM2LogBurst as number)) : 0;
         const emitted = isBurst
           ? burst
-          : Math.min(MOCK_LOG_TEMPLATES.length, Math.floor((now - startedAt) / 300) + 1);
+          : Math.min(MOCK_LOG_TEMPLATES.length, Math.floor((now - startMs) / 300) + 1);
         const running = process.running && (isBurst || emitted < MOCK_LOG_TEMPLATES.length);
         const exitCode = running ? null : process.running ? null : process.exitCode;
-        const lines = Array.from({ length: Math.max(0, emitted - after) }, (_, index) => {
-          const seq = after + index + 1;
-          return {
-            seq,
-            stream: 'stdout',
-            text: isBurst ? mockBurstLine(seq) : MOCK_LOG_TEMPLATES[seq - 1] ?? 'mock: heartbeat',
-            at: new Date(startedAt + (seq - 1) * 300).toISOString(),
-          };
-        });
-        const nextTruncated = globals.__rosuiM2NextTruncated === true;
-        if (nextTruncated) delete globals.__rosuiM2NextTruncated;
-        // 持久 ring buffer：每个进程按已累计行数判定，超过 2000 后每次响应都报告截断。
+        // 持久 ring buffer：每个进程按已累计行数判定，超过容量后每次响应都报告截断。
         const highWater = Math.max(MOCK_PROCESS_LOG_HIGH_WATER.get(processId) ?? 0, emitted);
         MOCK_PROCESS_LOG_HIGH_WATER.set(processId, highWater);
-        const truncated = nextTruncated || highWater > 2000;
+        const windowStart = Math.max(1, highWater - MOCK_LOG_RING_CAPACITY + 1);
+        const effectiveAfter = Math.max(after, windowStart - 1);
+        const longLine = typeof globals.__rosuiM2LongLine === 'string'
+          ? globals.__rosuiM2LongLine
+          : globals.__rosuiM2LongLine === true
+            ? `mock: long line ${'x'.repeat(MOCK_LOG_LINE_MAX_BYTES + 512)}`
+            : null;
+        const lines: ExecutionLogsData['lines'] = [];
+        for (let seq = effectiveAfter + 1; seq <= highWater; seq += 1) {
+          const raw = longLine !== null && seq === 2
+            ? longLine
+            : isBurst
+              ? mockBurstLine(seq)
+              : MOCK_LOG_TEMPLATES[seq - 1] ?? 'mock: heartbeat';
+          lines.push({
+            seq,
+            stream: 'stdout',
+            text: truncateMockLogLine(raw),
+            at: new Date(startMs + (seq - 1) * 300).toISOString(),
+          });
+        }
+        const nextTruncated = globals.__rosuiM2NextTruncated === true;
+        if (nextTruncated) delete globals.__rosuiM2NextTruncated;
+        const truncated = nextTruncated || highWater > MOCK_LOG_RING_CAPACITY;
         const data: ExecutionLogsData = {
           protocol: 4,
           processId,
           lines,
-          // 与后端 process.py 一致：nextSeq 表示下一条待分配序号（last seq + 1）。
-          nextSeq: Math.max(after, emitted) + 1,
+          // nextSeq 始终是最后已产生 seq 的下一条，即使窗口已滑过 after，也不能让调用方回退游标。
+          nextSeq: highWater + 1,
           running,
           exitCode,
           truncated,

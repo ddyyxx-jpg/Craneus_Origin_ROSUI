@@ -147,6 +147,8 @@ test.describe('M6 Phase 2-M2 execution run panel', () => {
     await page.getByTestId('run-confirm-accept').click();
     await expect(page.getByTestId('run-log-line').first()).toBeVisible({ timeout: 5_000 });
     await expect(page.getByTestId('run-log-line')).toHaveCount(500, { timeout: 5_000 });
+    await expect(page.getByTestId('run-log-line-seq').first()).toHaveText('101');
+    await expect(page.getByTestId('run-log-line-seq').last()).toHaveText('600');
     await expect(page.getByTestId('run-log-limit')).toBeVisible();
     const count = await page.getByTestId('run-log-line').count();
     expect(count).toBeLessThanOrEqual(500);
@@ -168,6 +170,9 @@ test.describe('M6 Phase 2-M2 execution run panel', () => {
     await page.getByTestId('run-confirm-accept').click();
     await expect(page.getByTestId('run-log-truncated')).toBeVisible({ timeout: 5_000 });
     await expect(page.getByTestId('run-log-line')).toHaveCount(500, { timeout: 5_000 });
+    // ring buffer 保留 seq 101..2100；UI 再截到最近 500 行 => 1601..2100。
+    await expect(page.getByTestId('run-log-line-seq').first()).toHaveText('1601');
+    await expect(page.getByTestId('run-log-line-seq').last()).toHaveText('2100');
     await expect(page.getByTestId('run-log-limit')).toBeVisible();
     await page.evaluate(() => {
       delete (window as unknown as { __rosuiM2LogBurst?: number }).__rosuiM2LogBurst;
@@ -239,7 +244,7 @@ test.describe('M6 Phase 2-M2 execution run panel', () => {
     await page.getByTestId('run-confirm-accept').click();
     await expect(page.getByTestId('run-process-id')).toHaveText('mock-process-2');
     await expect.poll(() => log.evaluate((element) => {
-      return element.scrollTop > 0 || element.scrollHeight - element.scrollTop - element.clientHeight <= 40;
+      return element.scrollHeight - element.scrollTop - element.clientHeight <= 40;
     }), { timeout: 5_000 }).toBe(true);
     await page.evaluate(() => {
       delete (window as unknown as { __rosuiM2LogBurst?: number }).__rosuiM2LogBurst;

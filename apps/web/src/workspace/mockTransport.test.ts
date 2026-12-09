@@ -377,7 +377,7 @@ describe('mockTransport M2 routes', () => {
     expect(small.data.lines).toHaveLength(600);
     expect(small.data.lines.slice(0, 3).map((line) => line.seq)).toEqual([1, 2, 3]);
     expect(small.data.lines.slice(-3).map((line) => line.seq)).toEqual([598, 599, 600]);
-    expect(small.data.lines.every((line) => line.text.startsWith('mock: burst line '))).toBe(true);
+    expect(small.data.lines.slice(1).every((line) => line.text.startsWith('mock: burst line '))).toBe(true);
     expect(small.data.nextSeq).toBe(601);
     expect(small.data.truncated).toBe(false);
     expect(small.data.running).toBe(true);
@@ -402,17 +402,59 @@ describe('mockTransport M2 routes', () => {
     bridge.__rosuiM2LogBurst = 2100;
     const large = await m2.executionLogs({ processId: secondProcessId, after: 0 });
     if (!large.ok) throw new Error(large.error.message);
-    expect(large.data.lines).toHaveLength(2100);
+    // ring buffer 容量为 2000：after=0 位于窗口外，返回窗口内最后 2000 行（seq 101..2100）。
+    expect(large.data.lines).toHaveLength(2000);
+    expect(large.data.lines[0]?.seq).toBe(101);
     expect(large.data.lines.at(-1)?.seq).toBe(2100);
     expect(large.data.nextSeq).toBe(2101);
     expect(large.data.truncated).toBe(true);
 
-    bridge.__rosuiM2LogBurst = 600;
+    // 窗口内增量：after 仍指向最后一行 seq=2100，返回空且游标不回退；持久化 truncated。
     const afterLarge = await m2.executionLogs({ processId: secondProcessId, after: 2100 });
     if (!afterLarge.ok) throw new Error(afterLarge.error.message);
     expect(afterLarge.data.lines).toEqual([]);
+    expect(afterLarge.data.nextSeq).toBe(2101);
     expect(afterLarge.data.truncated).toBe(true);
 
+    // after 落在被淘汰的窗口外：返回窗口内 lines 且 nextSeq 仍指向下一条。
+    const outside = await m2.executionLogs({ processId: secondProcessId, after: 50 });
+    if (!outside.ok) throw new Error(outside.error.message);
+    expect(outside.data.lines).toHaveLength(2000);
+    expect(outside.data.lines[0]?.seq).toBe(101);
+    expect(outside.data.nextSeq).toBe(2101);
+
+    delete bridge.__rosuiM2LogBurst;
+  });
+
+  it('truncates over-long log lines to <=8192 UTF-8 bytes via __rosuiM2LongLine', async () => {
+    const m2 = createM2Client(createMockAgentTransport());
+    const bridge = globalThis as unknown as {
+      __rosuiM2LogBurst?: unknown;
+      __rosuiM2LongLine?: unknown;
+    };
+    const start = await m2.startExecution({
+      workspaceRoot: MOCK_ROOTS[0]!.path,
+      templateId: 'build',
+      dryRun: false,
+      allowExecute: true,
+    });
+    if (!start.ok || start.data.dryRun) throw new Error('missing started process');
+    const processId = start.data.processId;
+
+    bridge.__rosuiM2LogBurst = 3;
+    bridge.__rosuiM2LongLine = `mock: ${'x'.repeat(9000)}`;
+    const logs = await m2.executionLogs({ processId, after: 0 });
+    if (!logs.ok) throw new Error(logs.error.message);
+    const long = logs.data.lines.find((line) => line.seq === 2);
+    expect(long).toBeDefined();
+    expect(new TextEncoder().encode(long!.text).byteLength).toBeLessThanOrEqual(8192);
+    expect(long!.text).toContain('truncated by mock');
+
+    const second = await m2.executionLogs({ processId, after: 2 });
+    if (!second.ok) throw new Error(second.error.message);
+    expect(new TextEncoder().encode(second.data.lines[0]!.text).byteLength).toBeLessThanOrEqual(8192);
+
+    delete bridge.__rosuiM2LongLine;
     delete bridge.__rosuiM2LogBurst;
   });
 

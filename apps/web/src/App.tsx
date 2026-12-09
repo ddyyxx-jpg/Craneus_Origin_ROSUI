@@ -56,6 +56,17 @@ import {
 } from './paramNodes';
 import type { ParamWriteRequest as ParamBrowserWriteRequest } from './ParamBrowser';
 import { createM2Client } from './services/m2Client';
+import { createM3Client, type DriverInfo, type TopicInfo } from './services/m3Client';
+import { getWorkspaceData, setWorkspaceData, useWorkspaceData } from './workspace/dataStore';
+import {
+  WorkspaceDriverNode,
+  WorkspaceParamNode,
+  WorkspaceTopicNode,
+  setWorkspaceNodeStartDriver,
+} from './workspaceNodes';
+import { CodeView, type CodeFileEntry } from './code';
+import { InspectorPane, type InspectorSelection } from './inspector/InspectorPane';
+import { TopicGraphView } from './topic';
 import { loadM2Settings, type M2Settings } from './settings';
 import { SettingsPanel } from './settings';
 import { ParamWriteDialog } from './paramWrite';
@@ -154,10 +165,12 @@ export function App() {
   const workspaceControllerRef = useRef<WorkspaceController | null>(null);
   const transportRef = useRef<AgentTransport | null>(null);
   const m2ClientRef = useRef<ReturnType<typeof createM2Client> | null>(null);
+  const m3ClientRef = useRef<ReturnType<typeof createM3Client> | null>(null);
   if (!workspaceControllerRef.current) {
     const transport = resolveInitialWorkspaceTransport();
     transportRef.current = transport;
     m2ClientRef.current = createM2Client(transport);
+    m3ClientRef.current = createM3Client(transport);
     if (import.meta.env.DEV) {
       const calls = (transport as Partial<MockAgentTransport>).calls ?? [];
       (window as unknown as { __rosuiWorkspaceCalls: unknown }).__rosuiWorkspaceCalls = calls;
@@ -172,6 +185,9 @@ export function App() {
   }
   const workspaceController = workspaceControllerRef.current;
   const m2Client = m2ClientRef.current!;
+  const m3Client = m3ClientRef.current!;
+  const workspaceData = useWorkspaceData();
+  const [inspectorSelection, setInspectorSelection] = useState<InspectorSelection>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [m2Settings, setM2SettingsState] = useState<M2Settings>(() => loadM2Settings());
   const setM2Settings = useCallback((next: M2Settings) => {
@@ -300,6 +316,15 @@ export function App() {
     const nodeType = node.spec.type;
     const portKey = nodeType === 'Script' ? 'x' : node.spec.inputKey;
     setSelectedPort({ instanceId: node.id, portKey, nodeType });
+    const store = getWorkspaceData();
+    if (node instanceof WorkspaceDriverNode) {
+      setInspectorSelection({ kind: 'driver', driver: store.drivers.find((item) => item.id === node.driver.id) ?? node.driver });
+    } else if (node instanceof WorkspaceParamNode) {
+      const source = node.sources[0] ?? store.snapshot?.paramSources[0];
+      if (source) setInspectorSelection({ kind: 'param', source });
+    } else if (node instanceof WorkspaceTopicNode) {
+      setInspectorSelection({ kind: 'topic', topic: store.topics.find((item) => item.name === node.topic.name) ?? node.topic });
+    }
   }, []);
 
   useEffect(() => {
@@ -517,6 +542,77 @@ export function App() {
     client: workspaceController.client,
     onSnapshot: onWatcherSnapshot,
   });
+
+  // M3：每次 workspace snapshot 成功后都刷新 drivers/topics；任一扫描失败只 toast，不破坏已成功快照。
+  useEffect(() => {
+    const snapshotData = workspaceState.snapshot;
+    if (!snapshotData) return;
+    let active = true;
+    const root = snapshotData.root;
+    setWorkspaceData({ snapshot: snapshotData });
+    const scanTasks = [
+      m3Client
+        .scanDrivers({ root })
+        .then((envelope) => {
+          if (!active) return;
+          if (!envelope.ok) {
+            pushToast(`驱动扫描失败：${envelope.error.message}`);
+            return;
+          }
+          setWorkspaceData({ drivers: envelope.data.drivers });
+        })
+        .catch((error: unknown) => {
+          if (active) pushToast(`驱动扫描失败：${error instanceof Error ? error.message : String(error)}`);
+        }),
+      m3Client
+        .scanTopics({ root })
+        .then((envelope) => {
+          if (!active) return;
+          if (!envelope.ok) {
+            pushToast(`话题扫描失败：${envelope.error.message}`);
+            return;
+          }
+          setWorkspaceData({ topics: envelope.data.topics });
+        })
+        .catch((error: unknown) => {
+          if (active) pushToast(`话题扫描失败：${error instanceof Error ? error.message : String(error)}`);
+        }),
+    ];
+    return () => {
+      active = false;
+      void Promise.allSettled(scanTasks);
+    };
+  }, [m3Client, pushToast, workspaceState.snapshot]);
+
+  // 驱动启动只做 M2 dry-run plan，绝不调用 execution/start；argv 通过 toast 展示。
+  useEffect(
+    () =>
+      setWorkspaceNodeStartDriver((driver: DriverInfo) => {
+        const root = getWorkspaceData().snapshot?.root ?? '';
+        if (!root) {
+          pushToast('驱动启动预览失败：尚未扫描工作区');
+          return;
+        }
+        void m2Client
+          .planExecution({
+            workspaceRoot: root,
+            templateId: 'node',
+            packageName: driver.packageName,
+            nodeName: driver.executable,
+          })
+          .then((envelope) => {
+            if (!envelope.ok) {
+              pushToast(`驱动启动预览失败：${envelope.error.message}`);
+              return;
+            }
+            pushToast(`dry-run argv: ${envelope.data.argv.join(' ')}`);
+          })
+          .catch((error: unknown) => {
+            pushToast(`驱动启动预览失败：${error instanceof Error ? error.message : String(error)}`);
+          });
+      }),
+    [m2Client, pushToast],
+  );
 
   const { bind, unbind } = binding;
   /** 动态新增的节点也要注册进绑定层，否则参数浏览器能「绑定成功」但实际没有订阅。 */
@@ -944,6 +1040,26 @@ export function App() {
     return { x: fallbackX, y: fallbackY };
   }, []);
 
+  /** M3：动态工作区节点在视口中添加后注册进历史/IR，不进入初始 5 节点。 */
+  const addWorkspaceNode = useCallback(
+    (
+      kind: 'workspaceParam' | 'workspaceDriver' | 'workspaceTopic',
+      width: number,
+      height: number,
+      configure: (node: RosuiNode) => void,
+    ): void => {
+      const editorHandle = handleRef.current;
+      const position = addNodePosition(width, height);
+      if (!editorHandle || !position) return;
+      void addNode(editorHandle, kind, position.x, position.y, onValue).then((node) => {
+        configure(node);
+        registerDynamic(node);
+        refresh();
+      });
+    },
+    [addNodePosition, onValue, registerDynamic, refresh],
+  );
+
   const toolbar = (
     <header className="toolbar">
       <strong>ROSUI</strong>
@@ -1073,6 +1189,53 @@ export function App() {
       </button>
       <button
         type="button"
+        data-testid="add-workspace-param"
+        disabled={!ready}
+        onClick={() => {
+          const store = getWorkspaceData();
+          addWorkspaceNode('workspaceParam', 260, 240, (node) => {
+            if (node instanceof WorkspaceParamNode) node.sources = [...(store.snapshot?.paramSources ?? [])];
+          });
+        }}
+      >
+        + Param
+      </button>
+      <button
+        type="button"
+        data-testid="add-workspace-driver"
+        disabled={!ready}
+        onClick={() => {
+          // core 的 createNode('workspaceDriver') 已从 dataStore 循环分配 driver；
+          // 这里不再覆盖成 drivers[0]，否则每次点击都会重置为第一个。
+          addWorkspaceNode('workspaceDriver', 220, 180, () => undefined);
+        }}
+      >
+        + Driver
+      </button>
+      <button
+        type="button"
+        data-testid="add-workspace-topic"
+        disabled={!ready}
+        onClick={() => {
+          const store = getWorkspaceData();
+          const topic: TopicInfo = store.topics[0] ?? {
+            name: '(未指定)',
+            messageType: '',
+            publishers: [],
+            subscribers: [],
+            qos: { reliability: '', durability: '', history: '', depth: 0 },
+            compatible: true,
+            warnings: [],
+          };
+          addWorkspaceNode('workspaceTopic', 240, 180, (node) => {
+            if (node instanceof WorkspaceTopicNode) node.topic = topic;
+          });
+        }}
+      >
+        + Topic
+      </button>
+      <button
+        type="button"
         data-testid="save-graph"
         disabled={!ready}
         onClick={handleSaveGraph}
@@ -1108,6 +1271,17 @@ export function App() {
     </div>
   ) : null;
 
+  const codeFiles: CodeFileEntry[] = [
+    ...(workspaceData.snapshot?.launchFiles ?? []).map((file) => ({
+      path: file.path,
+      label: file.relativePath,
+    })),
+    ...(workspaceData.snapshot?.parameterFiles ?? []).map((file) => ({
+      path: file.path,
+      label: file.relativePath,
+    })),
+  ];
+
   const irPanel = (
     <aside className="ir-panel">
       <div className="ir-title">当前 IR（只读）</div>
@@ -1135,10 +1309,20 @@ export function App() {
               只读 IR 已移至右侧 Inspector 常驻显示。
             </div>
           }
+          topic={<TopicGraphView topics={workspaceData.topics} />}
+          code={
+            <CodeView
+              client={m3Client}
+              files={codeFiles}
+              defaultPath={codeFiles[0]?.path}
+            />
+          }
+          codeLabel={codeFiles[0]?.label}
         />
       }
       inspector={
         <>
+          {inspectorSelection !== null ? <InspectorPane selected={inspectorSelection} /> : null}
           <ParamBrowser
             client={getSharedClient()}
             status={binding.status}

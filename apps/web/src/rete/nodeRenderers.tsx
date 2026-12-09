@@ -6,6 +6,12 @@ import { InspectorNode, ScriptNode } from './nodes';
 import { classicNodeRenderer, withCustomNodeLod, withNodeLod } from './LodNode';
 import { customNodeWithParams, customNodeWithParamsOnly } from '../paramNodes/renderers';
 import { ParamGroupNode, ParamValueNode } from '../paramNodes/nodes';
+import { WorkspaceDriverNode, WorkspaceParamNode, WorkspaceTopicNode } from '../workspaceNodes/nodes';
+import {
+  WorkspaceDriverNodeComponent,
+  WorkspaceParamNodeComponent,
+  WorkspaceTopicNodeComponent,
+} from '../workspaceNodes/renderers';
 
 /** T-032：脚本失焦 / Ctrl+Enter 执行后作为一个提交边界。 */
 const SCRIPT_COMMIT_EVENT = 'rosui:script-committed';
@@ -189,6 +195,21 @@ export function customNode(
   data: { payload: unknown },
 ): ((props: { data: unknown; emit: RenderEmit<ClassicScheme> }) => ReactElement) | null {
   const payload = data.payload;
+  if (payload instanceof WorkspaceParamNode) {
+    return withCustomNodeLod((props) => (
+      <WorkspaceParamNodeComponent data={props.data as unknown as WorkspaceParamNode} emit={props.emit} />
+    )) as (props: { data: unknown; emit: RenderEmit<ClassicScheme> }) => ReactElement;
+  }
+  if (payload instanceof WorkspaceDriverNode) {
+    return withCustomNodeLod((props) => (
+      <WorkspaceDriverNodeComponent data={props.data as unknown as WorkspaceDriverNode} emit={props.emit} />
+    )) as (props: { data: unknown; emit: RenderEmit<ClassicScheme> }) => ReactElement;
+  }
+  if (payload instanceof WorkspaceTopicNode) {
+    return withCustomNodeLod((props) => (
+      <WorkspaceTopicNodeComponent data={props.data as unknown as WorkspaceTopicNode} emit={props.emit} />
+    )) as (props: { data: unknown; emit: RenderEmit<ClassicScheme> }) => ReactElement;
+  }
   if (payload instanceof ParamValueNode || payload instanceof ParamGroupNode) {
     return customNodeWithParamsOnly(data);
   }

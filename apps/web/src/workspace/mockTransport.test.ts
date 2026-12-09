@@ -4,6 +4,16 @@ import { createM2Client } from '../services/m2Client';
 import { createMockAgentTransport } from './mockTransport';
 
 describe('mockTransport M2 routes', () => {
+  it('exposes launch_arg/defaultValue on a param source fixture', async () => {
+    const transport = createMockAgentTransport();
+    const agent = createAgentClient(transport);
+    const opened = await agent.openWorkspace({ root: '/home/ddyyxx/ROSWORK/nav2027_ws' });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const source = opened.data.snapshot.paramSources.find((item) => item.launchArg === true);
+    expect(source).toBeDefined();
+    expect(source?.defaultValue).toBe(1);
+  });
+
   it('returns protocol 2 envelopes for preview, write, plan, start, stop and processes', async () => {
     const transport = createMockAgentTransport();
     const agent = createAgentClient(transport);

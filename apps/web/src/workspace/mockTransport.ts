@@ -19,6 +19,14 @@ import type {
   StopExecutionData,
   WriteParamData,
 } from '../services/m2Client';
+import type {
+  CodeFileReadData,
+  DriverInfo,
+  ScanDriversData,
+  ScanTopicsData,
+  TopicEndpoint,
+  TopicInfo,
+} from '../services/m3Client';
 import type { AgentTransport } from '../services/agentClient';
 
 export const MOCK_ROOTS = [
@@ -28,6 +36,138 @@ export const MOCK_ROOTS = [
 ] as const;
 
 const SCANNED_AT = '2026-11-29T05:30:16Z';
+
+const MOCK_DRIVERS: DriverInfo[] = [
+  {
+    id: 'livox_ros_driver2',
+    name: 'livox_ros_driver2',
+    packageName: 'livox_ros_driver2',
+    executable: 'livox_ros_driver2_node',
+    launchFile: 'launch/livox_Lidar.launch.py',
+    enabled: true,
+    sourcePath: 'nav2027_ws/src/livox_ros_driver2/launch/livox_Lidar.launch.py',
+    sourceLine: 12,
+  },
+  {
+    id: 'rm_serial',
+    name: 'rm_serial',
+    packageName: 'rm_serial',
+    executable: 'rm_serial_node',
+    launchFile: 'launch/rm_serial.launch.py',
+    enabled: true,
+    sourcePath: 'nav2027_ws/src/rm_serial/launch/rm_serial.launch.py',
+    sourceLine: 8,
+  },
+  {
+    id: 'fake_baselink',
+    name: 'fake_baselink',
+    packageName: 'fake_baselink',
+    executable: 'fake_baselink_node',
+    launchFile: 'launch/fake_baselink.launch.py',
+    enabled: true,
+    sourcePath: 'nav2027_ws/src/fake_baselink/launch/fake_baselink.launch.py',
+    sourceLine: 6,
+  },
+  {
+    id: 'pointcloud_to_laserscan',
+    name: 'pointcloud_to_laserscan',
+    packageName: 'pointcloud_to_laserscan',
+    executable: 'pointcloud_to_laserscan_node',
+    launchFile: 'launch/pointcloud_to_laserscan.launch.py',
+    enabled: false,
+    sourcePath: 'nav2027_ws/src/pointcloud_to_laserscan/launch/pointcloud_to_laserscan.launch.py',
+    sourceLine: 21,
+    reason: 'launch 中该 node 整段被注释；不参与连接态',
+  },
+];
+
+function endpoint(node: string): TopicEndpoint[] {
+  return [{ node, namespace: '/', gid: `gid://fixture/${node}` }];
+}
+
+const MOCK_TOPICS: TopicInfo[] = [
+  {
+    name: '/serial/gimbal_status',
+    messageType: 'serial_msgs/msg/GimbalStatus',
+    publishers: endpoint('gimbal_driver'),
+    subscribers: endpoint('nav_executor'),
+    qos: { reliability: 'reliable', durability: 'transient_local', history: 'keep_last', depth: 1 },
+    compatible: true,
+    warnings: [],
+  },
+  {
+    name: '/cmd_vel_chassis',
+    messageType: 'geometry_msgs/msg/Twist',
+    publishers: endpoint('nav_executor'),
+    subscribers: endpoint('chassis_driver'),
+    qos: { reliability: 'reliable', durability: 'volatile', history: 'keep_last', depth: 10 },
+    compatible: true,
+    warnings: [],
+  },
+  {
+    name: 'TopoPlanner/connector_debug_markers',
+    messageType: 'visualization_msgs/msg/MarkerArray',
+    publishers: endpoint('topo_planner'),
+    subscribers: endpoint('rviz2'),
+    qos: { reliability: 'best_effort', durability: 'volatile', history: 'keep_last', depth: 5 },
+    compatible: false,
+    warnings: ['pub/sub QoS 不兼容：reliability=best_effort 与 reliable 不匹配；仅展示警告，不改写数据'],
+  },
+];
+
+const FILE_FIXTURES: Record<string, string[]> = {
+  '/home/ddyyxx/ROSWORK/nav2027_ws/src/livox_ros_driver2/launch/livox_Lidar.launch.py': [
+    'from launch import LaunchDescription',
+    'from launch_ros.actions import Node',
+    '',
+    'def generate_launch_description():',
+    '    return LaunchDescription([',
+    '        Node(',
+    '            package="livox_ros_driver2",',
+    '            executable="livox_ros_driver2_node",',
+    '            name="livox_lidar",',
+    '            parameters=[{"config_path": "config/livox_MID360.json"}],',
+    '            output="screen",',
+    '        ),',
+    '    ])',
+  ],
+  '/home/ddyyxx/ROSWORK/nav2027_ws/src/rm_serial/launch/rm_serial.launch.py': [
+    'from launch import LaunchDescription',
+    'from launch_ros.actions import Node',
+    '',
+    'def generate_launch_description():',
+    '    return LaunchDescription([',
+    '        Node(package="rm_serial", executable="rm_serial_node", name="gimbal_driver"),',
+    '    ])',
+  ],
+  '/home/ddyyxx/ROSWORK/nav2027_ws/src/fake_baselink/launch/fake_baselink.launch.py': [
+    'from launch import LaunchDescription',
+    'from launch_ros.actions import Node',
+    '',
+    'def generate_launch_description():',
+    '    return LaunchDescription([',
+    '        Node(package="fake_baselink", executable="fake_baselink_node"),',
+    '    ])',
+  ],
+  '/home/ddyyxx/ROSWORK/nav2027_ws/src/pointcloud_to_laserscan/launch/pointcloud_to_laserscan.launch.py': [
+    'from launch import LaunchDescription',
+    'from launch_ros.actions import Node',
+    '',
+    'def generate_launch_description():',
+    '    return LaunchDescription([',
+    '        # Node(',
+    '        #     package="pointcloud_to_laserscan",',
+    '        #     executable="pointcloud_to_laserscan_node",',
+    '        # ),',
+    '    ])',
+  ],
+  '/home/ddyyxx/ROSWORK/nav2027_ws/config/params.yaml': [
+    'controller_server:',
+    '  ros__parameters:',
+    '    gain: 1.25',
+    '    tolerance: 0.05',
+  ],
+};
 
 function snapshotFor(root: string, workspaceId: string): WorkspaceSnapshot {
   const isNav = root === MOCK_ROOTS[0].path;
@@ -61,6 +201,8 @@ function snapshotFor(root: string, workspaceId: string): WorkspaceSnapshot {
       valueType: 'double',
       value: 1.25,
       editableInVscode: true,
+      defaultValue: 1.0,
+      launchArg: true,
     },
     {
       sourceId: `${workspaceId}-tolerance`,
@@ -508,7 +650,101 @@ export function createMockAgentTransport(): MockAgentTransport {
         };
         return Promise.resolve(success(data) as ApiEnvelope<T>);
       }
-      if (path === '/api/vscode/open' && isRecord(body)) {
+      if (path === '/api/v3/drivers/scan' && isRecord(body)) {
+    if (typeof body.root !== 'string' || !MOCK_ROOTS.some((root) => root.path === body.root)) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'ROOT_NOT_ALLOWED', message: 'mock: root not allowed' },
+      });
+    }
+    return Promise.resolve(
+      success({
+        protocol: 3,
+        root: body.root,
+        drivers: MOCK_DRIVERS.map((driver) => ({ ...driver })),
+        warnings: [],
+      } satisfies ScanDriversData) as ApiEnvelope<T>,
+    );
+  }
+  if (path === '/api/v3/topics/scan' && isRecord(body)) {
+    if (typeof body.root !== 'string' || !MOCK_ROOTS.some((root) => root.path === body.root)) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'ROOT_NOT_ALLOWED', message: 'mock: root not allowed' },
+      });
+    }
+    if (body.topics !== undefined && (!Array.isArray(body.topics) || body.topics.some((name) => typeof name !== 'string'))) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'BAD_REQUEST', message: 'mock: topics must be string[]' },
+      });
+    }
+    const requested = body.topics as string[] | undefined;
+    const topics = MOCK_TOPICS.filter((topic) => !requested || requested.includes(topic.name));
+    const warnings = requested
+      ? requested.filter((name) => !MOCK_TOPICS.some((topic) => topic.name === name))
+      : [];
+    return Promise.resolve(
+      success({
+        protocol: 3,
+        root: body.root,
+        source: 'fixture',
+        topics: topics.map((topic) => ({
+          ...topic,
+          publishers: topic.publishers.map((item) => ({ ...item })),
+          subscribers: topic.subscribers.map((item) => ({ ...item })),
+          qos: { ...topic.qos },
+          warnings: [...topic.warnings],
+        })),
+        warnings,
+      } satisfies ScanTopicsData) as ApiEnvelope<T>,
+    );
+  }
+  if (path === '/api/v3/file/read' && isRecord(body)) {
+    const filePath = body.path;
+    if (typeof filePath !== 'string') {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'BAD_REQUEST', message: 'mock: invalid file path' },
+      });
+    }
+    const startLine = body.startLine === undefined ? 1 : body.startLine;
+    const maxLines = body.maxLines === undefined ? 400 : body.maxLines;
+    if (
+      typeof startLine !== 'number' ||
+      !Number.isInteger(startLine) ||
+      startLine < 1 ||
+      typeof maxLines !== 'number' ||
+      !Number.isInteger(maxLines) ||
+      maxLines < 1 ||
+      maxLines > 2000
+    ) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'BAD_REQUEST', message: 'mock: invalid line window' },
+      });
+    }
+    const allowedRoot = MOCK_ROOTS.find((root) => filePath === root.path || filePath.startsWith(`${root.path}/`));
+    const lines = allowedRoot ? FILE_FIXTURES[filePath] : undefined;
+    if (!allowedRoot || !lines) {
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'NOT_FOUND', message: 'mock: file not found' },
+      });
+    }
+    const selected = lines.slice(startLine - 1, startLine - 1 + maxLines);
+    return Promise.resolve(
+      success({
+        protocol: 3,
+        path: filePath,
+        relativePath: filePath.slice(allowedRoot.path.length + 1),
+        totalLines: lines.length,
+        lines: selected.map((text, index) => ({ number: startLine + index, text })),
+        truncated: startLine - 1 + selected.length < lines.length,
+      } satisfies CodeFileReadData) as ApiEnvelope<T>,
+    );
+  }
+  if (path === '/api/vscode/open' && isRecord(body)) {
         if (
           typeof body.path !== 'string' ||
           typeof body.line !== 'number' ||

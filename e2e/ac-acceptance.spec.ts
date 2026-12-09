@@ -12,7 +12,7 @@ test.setTimeout(90_000);
 const ROOT = path.resolve(import.meta.dirname, '..');
 const ROS_ENV = {
   ...process.env,
-  ROS_DOMAIN_ID: process.env['ROS_DOMAIN_ID'] ?? '0',
+  ROS_DOMAIN_ID: process.env['ROS_DOMAIN_ID'] ?? '42',
   ROS_LOG_DIR: '/tmp/roslog',
 };
 const BRIDGE_PATTERN = 'rosbridge_websocket';

@@ -138,6 +138,116 @@ test.describe('LOD 几何与阈值', () => {
     expect(full.h).toBe(144);
   });
 
+  test('M6 工作区节点 full ↔ placeholder ↔ full 的 socket 中心偏移 ≤2px', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByTestId('canvas-status')).toHaveAttribute('data-state', 'ready', {
+      timeout: 20_000,
+    });
+
+    interface DevWindow {
+      __rosui?: {
+        addNodeKind: (kind: string, x: number, y: number) => Promise<{ id: string }>;
+        setZoom: (k: number) => Promise<void>;
+      };
+    }
+    const kinds = ['workspaceParam', 'workspaceDriver', 'workspaceTopic'] as const;
+    const expected = {
+      workspaceParam: { w: 448, h: 254 },
+      workspaceDriver: { w: 180, h: 243 },
+      workspaceTopic: { w: 250, h: 218 },
+    } as const;
+
+    const measure = (id: string, lod: boolean) =>
+      page.evaluate(
+        ({ id, lod }) => {
+          const node = document.querySelector<HTMLElement>(
+            `[data-node-id="${id}"] [data-testid="${lod ? 'node-lod' : 'node'}"]`,
+          );
+          if (!node) throw new Error(`找不到节点 ${id}`);
+          const nr = node.getBoundingClientRect();
+          // 与既有 LOD 用例同口径：归一化到节点局部坐标，跨缩放可直接比较。
+          const k = nr.width / node.offsetWidth;
+          const socketBySide = (side: 'input' | 'output') => {
+            const socket = node.querySelector<HTMLElement>(`[data-testid="${side}-socket"]`);
+            if (!socket) return undefined;
+            const sr = socket.getBoundingClientRect();
+            // 经典节点的 socket 圆点位于外层 span 左端（宽 24px）；占位 span 满行、圆点居中。
+            const cx = sr.left + sr.width / 2;
+            return {
+              dx: (cx - nr.left) / k,
+              dy: (sr.top + sr.height / 2 - nr.top) / k,
+              w: 24,
+              h: 24,
+            };
+          };
+          return {
+            nodeW: node.offsetWidth,
+            nodeH: node.offsetHeight,
+            rows: { input: socketBySide('input'), output: socketBySide('output') },
+          };
+        },
+        { id, lod },
+      );
+
+    for (const [index, kind] of kinds.entries()) {
+      const id = await page.evaluate(
+        async ({ kind, x, y }) => {
+          const api = (window as unknown as DevWindow).__rosui;
+          if (!api?.addNodeKind) throw new Error('window.__rosui.addNodeKind 未挂载（DEV only）');
+          const node = await api.addNodeKind(kind, x, y);
+          return node.id;
+        },
+        { kind, x: 300 + index * 320, y: 160 },
+      );
+      await expect
+        .poll(
+          () => page.evaluate((nodeId) => Boolean(document.querySelector(`[data-node-id="${nodeId}"] .node-shell`)), id),
+          { timeout: 10_000 },
+        )
+        .toBe(true);
+
+      const full = await measure(id, false);
+      expect(full.nodeW).toBe(expected[kind].w);
+      expect(full.nodeH).toBe(expected[kind].h);
+      expect(full.rows.input).toBeDefined();
+      expect(full.rows.output).toBeDefined();
+
+      await page.evaluate(async () => {
+        const api = (window as unknown as DevWindow).__rosui;
+        if (!api?.setZoom) throw new Error('window.__rosui.setZoom 未挂载（DEV only）');
+        await api.setZoom(0.2);
+      });
+      const placeholder = await measure(id, true);
+      expect(placeholder.nodeW).toBe(full.nodeW);
+      expect(placeholder.nodeH).toBe(full.nodeH);
+      expect(placeholder.rows.input).toBeDefined();
+      expect(placeholder.rows.output).toBeDefined();
+      for (const side of ['input', 'output'] as const) {
+        const a = full.rows[side]!;
+        const b = placeholder.rows[side]!;
+        expect(Math.abs(b.dx - a.dx)).toBeLessThanOrEqual(2);
+        expect(Math.abs(b.dy - a.dy)).toBeLessThanOrEqual(2);
+        expect(Math.abs(b.w - a.w)).toBeLessThanOrEqual(2);
+        expect(Math.abs(b.h - a.h)).toBeLessThanOrEqual(2);
+      }
+
+      await page.evaluate(async () => {
+        const api = (window as unknown as DevWindow).__rosui;
+        if (!api?.setZoom) throw new Error('window.__rosui.setZoom 未挂载（DEV only）');
+        await api.setZoom(1);
+      });
+      const back = await measure(id, false);
+      expect(back.nodeW).toBe(full.nodeW);
+      expect(back.nodeH).toBe(full.nodeH);
+      for (const side of ['input', 'output'] as const) {
+        const a = full.rows[side]!;
+        const b = back.rows[side]!;
+        expect(Math.abs(b.dx - a.dx)).toBeLessThanOrEqual(2);
+        expect(Math.abs(b.dy - a.dy)).toBeLessThanOrEqual(2);
+      }
+    }
+  });
+
   test('选中态：真实点击 → full/placeholder 保持高亮 → 点空白取消', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByTestId('canvas-status')).toHaveAttribute('data-state', 'ready', {

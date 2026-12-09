@@ -2,7 +2,9 @@
 
 ROS 2 可视化节点编辑器 —— 目标：像 ComfyUI 一样在画布节点上直接编辑参数（真实 DOM 控件、连线即隐藏、可绑定运行时参数）。
 
-当前状态：**PR #8 已用普通 merge 合并（state=`MERGED`，mergedAt=`2026-12-03T01:25:09Z`，mergeCommit=`edc1c32eb21e9876623f4173b839ea7c5c36f45b`；远端 main=head=`edc1c32`）；M2 S1–S6 已完成并通过 `m2-gate8` 组合门禁（HEAD 全程钉住 `4b13df3`）；M2 PR #9 已创建并推送 review 修复（初始 head `d9bbe7b`；最终 head 以 PR `headRefOid` 为准），交用户审，不 merge。** M2 从 `main@edc1c32` 切出 `feat/m6-phase2-m2-full`，交付 YAML 单键写回核心（标量/单行数组，拒绝 alias/merge/multiline/嵌套 map，备份+原子写，失败原文不变）、参数写回 API（preview/write，`data.protocol=2`，`dryRun` 默认 true，服务端 `allowWrite` 守卫；前端 `allowProductionWrite` 设置决定是否发送 `allowWrite=true`）、protocol 2 附录、前端 diff 预览/逐项确认/可编辑新值/VSCode 打开（不内置大编辑器）、应用设置（localStorage key `rosui.m2.settings.v1`：`allowProductionWrite=false`、`vscodeDryRun=true`、`watcherEnabled=false`、`watcherIntervalMs=1000`（clamp 300–5000）、`executionDryRun=true` 默认）、轮询 watcher（复用 `POST /api/workspace/scan`，去抖 250ms，无 SSE）、真执行链（build/launch/node/visualizer 固定模板，默认 dry-run，`allowExecute` 守卫，进程组 + `/proc` starttime 回收）与 ROSWORK 只读 smoke。M1/protocol 1 冻结不变（health 仍 `protocol:1/mode:'m1'`），M2 不新增 ErrorCode。
+当前状态：**Phase 3（AC-5/6/7 + protocol 3）已实施并通过最终门禁 `p3-gate3`**（2026-12-08 22:53 CST，12 项串行 exit 0，HEAD 全程钉住 `8b12147`）；**PR #9 已合并**（mergeCommit `8b121479f066c0242b145b4766eb5c3052e9f162`，base `main`；M1/protocol 1 与 M2/protocol 2 冻结不变）。Phase 3 PR 待创建，合成单个 PR 交用户审，不 merge，最终 head 以 PR `headRefOid` 为准。权威数字：build 0（Vite 241 modules，1.16s）；check 0（IR 5/5）；vitest 34 files / 189 tests；Python agent 83（skipped=1 opt-in ROS smoke）/ project 23 / root 106（skipped=1）；py_compile 8 个新增/改动 py；server --help 0；默认全量 e2e 79 tests → 77 passed + 2 skipped + 0 failed（2.2m）；m6-nodes 5/5、lod 5/5、m4-runtime-binding 5/5、m4-param-browser 1/1；隔离 perf 2 passed（full 669.4ms / placeholder 299.4ms，dragAvg 0.0125/0.0125，200 节点 / 149 连线）；`git diff --check` 0；5180/9090/8787 无监听、无残留进程。详见 [`docs/reviews/M6-phase3-acceptance.md`](docs/reviews/M6-phase3-acceptance.md)、[`docs/M6-phase3-plan.md`](docs/M6-phase3-plan.md)、[`docs/M6-phase3-protocol3.md`](docs/M6-phase3-protocol3.md)。
+
+历史（**非当前权威**）：**PR #8 已用普通 merge 合并（state=`MERGED`，mergedAt=`2026-12-03T01:25:09Z`，mergeCommit=`edc1c32eb21e9876623f4173b839ea7c5c36f45b`；远端 main=head=`edc1c32`）；M2 S1–S6 已完成并通过 `m2-gate8` 组合门禁（HEAD 全程钉住 `4b13df3`）；当时 M2 PR #9 曾计划创建（初始 head `d9bbe7b`），现已合并为上面的 `8b12147`，交用户审阶段已结束。** M2 从 `main@edc1c32` 切出 `feat/m6-phase2-m2-full`，交付 YAML 单键写回核心（标量/单行数组，拒绝 alias/merge/multiline/嵌套 map，备份+原子写，失败原文不变）、参数写回 API（preview/write，`data.protocol=2`，`dryRun` 默认 true，服务端 `allowWrite` 守卫；前端 `allowProductionWrite` 设置决定是否发送 `allowWrite=true`）、protocol 2 附录、前端 diff 预览/逐项确认/可编辑新值/VSCode 打开（不内置大编辑器）、应用设置（localStorage key `rosui.m2.settings.v1`：`allowProductionWrite=false`、`vscodeDryRun=true`、`watcherEnabled=false`、`watcherIntervalMs=1000`（clamp 300–5000）、`executionDryRun=true` 默认）、轮询 watcher（复用 `POST /api/workspace/scan`，去抖 250ms，无 SSE）、真执行链（build/launch/node/visualizer 固定模板，默认 dry-run，`allowExecute` 守卫，进程组 + `/proc` starttime 回收）与 ROSWORK 只读 smoke。M1/protocol 1 冻结不变（health 仍 `protocol:1/mode:'m1'`），M2 不新增 ErrorCode。
 
 `m2-gate8`（2026-12-03 14:01 CST，12 项串行 exit 0，HEAD 全程钉住 `4b13df3`）权威数字：`corepack pnpm build` exit 0（Vite 229 modules，1.11s）；`corepack pnpm check` exit 0（IR 5/5）；全量 vitest 27 files / 156 tests passed；Python unittest agent 66 passed / 1 skipped（67 total，ROS smoke opt-in）/ project 23 passed / root 89 passed / 1 skipped（90 total）；`python3 -m py_compile` 本次改动 4 个 py 通过（pyc 输出 /tmp）；`server.py --help` exit 0；默认全量 e2e 73 tests → 71 passed + 2 skipped + 0 failed（132s / 2.2m）；隔离 perf 2 passed（full firstFrame 685ms / placeholder 278.4ms，dragAvg 0.015/0.0125，200 节点 / 149 连线）；`git diff --check` exit 0；5180/9090/8787 无监听、无残留进程。历史基线 `m2-gate6`（2026-12-03 12:59 CST，12 项串行 exit 0）：build 1.11s、vitest 27 files / 154 tests、Python agent 65 / project 23 / root 88、py_compile 13 个 py、e2e 2.1m、perf full 687.6ms / placeholder 277.1ms（dragAvg 0.0125/0.0125）；`m2-gate4`（2026-12-03 12:25 CST，12 项串行 exit 0）：build 1.09s、vitest 27 files / 150 tests、Python agent 65 / project 23 / root 88、py_compile 6 个本次改动 py、e2e 2.2m、perf full 667.9ms / placeholder 270.7ms（dragAvg 0.0125/0.0125）；`m2-gate3`（2026-12-03 10:21 CST，12 项串行 exit 0）：build 1.13s、vitest 27 files / 147 tests、Python agent 59 / project 23 / root 82、e2e 2.1m、perf full 671.9ms / placeholder 280.3ms（dragAvg 0.015/0.0125）；均仅作历史留存，不作当前权威。M2 三个 spec：`m6-param-open` 2/2、`m6-param-write` 3/3、`m6-run` 3/3。ROSWORK 只读 smoke：`timeout 300 python3 scripts/roswork-smoke.py --root /home/ddyyxx/ROSWORK` exit 0，packages 68 / launchFiles 26 / parameterFiles 269 / paramSources 9159 / diagnostics 0 / indexedFiles 363 / scanSeconds 0.495，前后 19 个样本 mtime/size 不变、未写任何源文件。详见 [`docs/reviews/M6-phase2-m2-acceptance.md`](docs/reviews/M6-phase2-m2-acceptance.md)。
 
@@ -18,7 +20,7 @@ ROS 2 可视化节点编辑器 —— 目标：像 ComfyUI 一样在画布节点
 | 文件 | 内容 |
 |---|---|
 | [`docs/ROSUI-落地方案.md`](docs/ROSUI-落地方案.md) | 主方案：能力定义、架构、ADR、GraphIR、关键技术点、里程碑、会话拓扑、角色分工、流水线、门禁、风险 |
-| [`docs/backlog.md`](docs/backlog.md) | 任务卡（T-001..T-037，M0–M6 Phase 2-M2） |
+| [`docs/backlog.md`](docs/backlog.md) | 任务卡（T-001..T-038，M0–M6 Phase 3） |
 | [`docs/reviews/M5-acceptance.md`](docs/reviews/M5-acceptance.md) | AC-1..5 逐条验收报告：用例/截图/门禁数字/AC-4 缺口修复 |
 | [`docs/M6-落地方案.md`](docs/M6-落地方案.md) | M6 UI/Workspace/ROSWORK 方案、sidecar/agent 边界、D1–D9 决策 |
 | [`docs/M6-phase2-contract.md`](docs/M6-phase2-contract.md) | M6 Phase 2-M1 冻结契约：HTTP/DTO、`.rosui` scaffold、AgentClient 与门禁（M1/protocol 1 不变） |
@@ -26,7 +28,10 @@ ROS 2 可视化节点编辑器 —— 目标：像 ComfyUI 一样在画布节点
 | [`docs/M6-phase2-m2-plan.md`](docs/M6-phase2-m2-plan.md) | M2 S1–S6 实施计划、基线、门禁与完成状态 |
 | [`docs/reviews/M6-phase1-acceptance.md`](docs/reviews/M6-phase1-acceptance.md) | M6 Phase 1 UI Shell 交付、决策映射、门禁与已知限制 |
 | [`docs/reviews/M6-phase2-m1-acceptance.md`](docs/reviews/M6-phase2-m1-acceptance.md) | M6 Phase 2-M1 工作区/agent/参数源交付、门禁、e2e 修复与非范围 |
-| [`docs/reviews/M6-phase2-m2-acceptance.md`](docs/reviews/M6-phase2-m2-acceptance.md) | M6 Phase 2-M2 参数写回/设置/轮询 watcher/执行链交付、m2-gate8 门禁、风险与边界 |
+| [`docs/reviews/M6-phase2-m2-acceptance.md`](docs/reviews/M6-phase2-m2-acceptance.md) | M6 Phase 2-M2 参数写回/设置/轮询 watcher/执行链交付、m2-gate8 门禁、风险与边界（历史） |
+| [`docs/M6-phase3-plan.md`](docs/M6-phase3-plan.md) | M6 Phase 3 实施计划与完成状态：AC-5/6/7、protocol 3、p3-gate3 门禁 |
+| [`docs/M6-phase3-protocol3.md`](docs/M6-phase3-protocol3.md) | M3 / protocol 3 正式附录：三条只读路由、fixture、前端契约与安全边界 |
+| [`docs/reviews/M6-phase3-acceptance.md`](docs/reviews/M6-phase3-acceptance.md) | Phase 3 验收报告：交付清单、门禁表、AC 逐条证据、风险与发布方式 |
 | `docs/reviews/` | 评审报告（R 产出） |
 | `docs/feedback/` | 试运行反馈（Q/R 产出） |
 | `docs/handoff/` | 里程碑交接块 |
@@ -42,17 +47,17 @@ ROS 2 可视化节点编辑器 —— 目标：像 ComfyUI 一样在画布节点
 ```bash
 corepack pnpm install     # 本机 PATH 无裸 pnpm，统一用 corepack
 corepack pnpm dev         # 起前端（Vite，固定 5180）
-corepack pnpm build       # tsc + vite build（m2-gate8：exit 0，Vite 229 modules，1.11s）
-corepack pnpm check       # tsc --noEmit ×2 + vitest（m2-gate8：exit 0，IR 5/5）
-corepack pnpm -w exec vitest --run apps/web/src packages/ir  # 全量单测（m2-gate8：27 files / 156 tests passed）
-python3 -m unittest discover -s services/rosui-agent/tests/agent -p 'test_*.py' -v   # m2-gate8：agent 66 passed / 1 skipped（67 total，ROS smoke opt-in）
-python3 -m unittest discover -s services/rosui-agent/tests/project -p 'test_*.py' -v # m2-gate8：project 23 passed
-python3 -m unittest discover -s services/rosui-agent/tests -p 'test_*.py' -v         # m2-gate8：root 89 passed / 1 skipped（90 total）
+corepack pnpm build       # tsc + vite build（p3-gate3：exit 0，Vite 241 modules，1.16s；m2-gate8 历史：229 modules，1.11s）
+corepack pnpm check       # tsc --noEmit ×2 + vitest（p3-gate3：exit 0，IR 5/5）
+corepack pnpm -w exec vitest --run apps/web/src packages/ir  # 全量单测（p3-gate3：34 files / 189 tests；m2-gate8 历史：27 files / 156 tests）
+python3 -m unittest discover -s services/rosui-agent/tests/agent -p 'test_*.py' -v   # p3-gate3：agent 83 passed / 1 skipped（ROS smoke opt-in）；m2-gate8 历史：66
+python3 -m unittest discover -s services/rosui-agent/tests/project -p 'test_*.py' -v # p3-gate3：project 23 passed
+python3 -m unittest discover -s services/rosui-agent/tests -p 'test_*.py' -v         # p3-gate3：root 106 passed / 1 skipped；m2-gate8 历史：89
 
 scripts/ros-up.sh             # 起 rosbridge :9090（无 root，见下）
 scripts/demo-stack.sh         # rosbridge + demo 参数节点一起起（--check 自检读写/校验）
-node node_modules/@playwright/test/cli.js test --workers=1   # 默认全量 e2e（m2-gate8：73 tests / 71 passed + 2 skipped / 0 failed，132s / 2.2m，--workers=1）
-ROSUI_PERF=1 node node_modules/@playwright/test/cli.js test e2e/perf.spec.ts --workers=1  # 200 节点混合图压测（m2-gate8：2 passed，full 685ms / placeholder 278.4ms）
+node node_modules/@playwright/test/cli.js test --workers=1   # 默认全量 e2e（p3-gate3：79 tests / 77 passed + 2 skipped / 0 failed，2.2m；m2-gate8 历史：73 / 71）
+ROSUI_PERF=1 node node_modules/@playwright/test/cli.js test e2e/perf.spec.ts --workers=1  # 200 节点混合图压测（p3-gate3：2 passed，full 669.4ms / placeholder 299.4ms，dragAvg 0.0125/0.0125）
 timeout 300 python3 scripts/roswork-smoke.py --root /home/ddyyxx/ROSWORK  # ROSWORK 只读 smoke（exit 0，19 个样本 mtime/size 不变）
 node e2e/capture-ac.mjs       # AC-5：100 节点拖动/缩放 longtask 采样 + 截图（需 5180 dev server）
 scripts/test-demo-params.sh   # 验证 demo 节点 4 类参数与校验

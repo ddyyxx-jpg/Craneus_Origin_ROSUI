@@ -38,6 +38,7 @@ from .api import (
     execution_routes,
     param_write_routes,
     project_routes,
+    v3_routes,
     vscode_routes,
     workspace_routes,
 )
@@ -115,6 +116,10 @@ class RosuiAgent:
                 ))
             if route in execution_routes.EXECUTION_ROUTES:
                 return _status(execution_routes.handle_execution_request(
+                    method, path, body, options=self.options
+                ))
+            if route in v3_routes.V3_ROUTES:
+                return _status(v3_routes.handle_v3_request(
                     method, path, body, options=self.options
                 ))
             raise AgentError("NOT_FOUND", "unknown API route")

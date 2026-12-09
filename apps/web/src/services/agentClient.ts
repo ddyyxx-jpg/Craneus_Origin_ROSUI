@@ -94,6 +94,10 @@ export interface ParamSourceRef {
   valueType: ParamSourceValueType;
   value: ParamJsonValue;
   editableInVscode: boolean;
+  /** 前端展示用的可选默认值；缺省时用 value。协议必填字段不变。 */
+  defaultValue?: unknown;
+  /** launch_arg 来源标记（仅前端展示）。 */
+  launchArg?: boolean;
 }
 
 export interface Diagnostic {

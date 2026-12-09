@@ -1,11 +1,20 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
 
-type EditorTab = 'graph' | 'ir';
+type EditorTab = 'graph' | 'ir' | 'topic' | 'code';
 
 const TABS: readonly { id: EditorTab; label: string; testId: string }[] = [
   { id: 'graph', label: '节点图', testId: 'editor-tab-graph' },
   { id: 'ir', label: '只读 IR', testId: 'editor-tab-ir' },
+  { id: 'topic', label: '话题', testId: 'editor-tab-topic' },
+  { id: 'code', label: '代码', testId: 'editor-tab-code' },
 ];
+
+const PANES: Record<EditorTab, { id: string; testId: string }> = {
+  graph: { id: 'editor-pane-graph', testId: 'editor-pane-graph' },
+  ir: { id: 'editor-pane-ir', testId: 'editor-pane-ir' },
+  topic: { id: 'editor-pane-topic', testId: 'editor-pane-topic' },
+  code: { id: 'editor-pane-code', testId: 'editor-pane-code' },
+};
 
 /**
  * Keep both panes mounted: the canvas is owned by a long-lived Rete editor, and
@@ -13,7 +22,19 @@ const TABS: readonly { id: EditorTab; label: string; testId: string }[] = [
  * visible/readable on first load. The IR tab documents where the panel lives;
  * it does not duplicate the `current-ir` test id.
  */
-export function EditorTabs({ graph, ir }: { graph: ReactNode; ir: ReactNode }) {
+export function EditorTabs({
+  graph,
+  ir,
+  topic,
+  code,
+  codeLabel = '代码',
+}: {
+  graph: ReactNode;
+  ir: ReactNode;
+  topic?: ReactNode;
+  code?: ReactNode;
+  codeLabel?: string;
+}) {
   const [active, setActive] = useState<EditorTab>('graph');
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
@@ -41,12 +62,12 @@ export function EditorTabs({ graph, ir }: { graph: ReactNode; ir: ReactNode }) {
             type="button"
             role="tab"
             aria-selected={active === tab.id}
-            aria-controls={tab.id === 'graph' ? 'editor-pane-graph' : 'editor-pane-ir'}
+            aria-controls={PANES[tab.id].id}
             tabIndex={active === tab.id ? 0 : -1}
             data-testid={tab.testId}
             onClick={() => setActive(tab.id)}
           >
-            {tab.label}
+            {tab.id === 'code' ? codeLabel : tab.label}
           </button>
         ))}
       </div>
@@ -70,6 +91,26 @@ export function EditorTabs({ graph, ir }: { graph: ReactNode; ir: ReactNode }) {
           data-active={active === 'ir'}
         >
           {ir}
+        </div>
+        <div
+          id="editor-pane-topic"
+          className="editor-pane editor-pane-topic"
+          role="tabpanel"
+          aria-labelledby="editor-tab-topic"
+          data-testid="editor-pane-topic"
+          hidden={active !== 'topic'}
+        >
+          {topic}
+        </div>
+        <div
+          id="editor-pane-code"
+          className="editor-pane editor-pane-code"
+          role="tabpanel"
+          aria-labelledby="editor-tab-code"
+          data-testid="editor-pane-code"
+          hidden={active !== 'code'}
+        >
+          {code}
         </div>
       </div>
     </section>

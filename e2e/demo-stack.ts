@@ -48,7 +48,8 @@ export function killDetachedGroup(
 
 const ROS_ENV = {
   ...process.env,
-  ROS_DOMAIN_ID: process.env['ROS_DOMAIN_ID'] ?? '0',
+  // 默认 42 隔离真实 ROS 图（避免 /controller_server 等外部节点污染 gain 过滤）
+  ROS_DOMAIN_ID: process.env['ROS_DOMAIN_ID'] ?? '42',
   ROS_LOG_DIR: '/tmp/roslog',
 };
 

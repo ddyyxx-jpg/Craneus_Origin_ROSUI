@@ -12,6 +12,8 @@ import {
 } from '../controls';
 import { runtimeBindingFor } from '../binding/bindings';
 import { ParamGroupNode, ParamValueNode, type ParamNodeOptions } from '../paramNodes/nodes';
+import { WorkspaceDriverNode, WorkspaceParamNode, WorkspaceTopicNode } from '../workspaceNodes/nodes';
+import { getWorkspaceData } from '../workspace/dataStore';
 
 export interface NodeSpec {
   type: string;
@@ -373,11 +375,67 @@ export const NODE_REGISTRY = {
     valueType: 'string',
     initial: '',
   },
+  workspaceParam: {
+    type: 'WorkspaceParam',
+    label: 'WorkspaceParam',
+    inputKey: 'param',
+    inputLabel: 'param',
+    widget: 'json',
+    valueType: 'string',
+    initial: '',
+  },
+  workspaceDriver: {
+    type: 'WorkspaceDriver',
+    label: 'WorkspaceDriver',
+    inputKey: 'driver',
+    inputLabel: 'driver',
+    widget: 'json',
+    valueType: 'string',
+    initial: '',
+  },
+  workspaceTopic: {
+    type: 'WorkspaceTopic',
+    label: 'WorkspaceTopic',
+    inputKey: 'topic',
+    inputLabel: 'topic',
+    widget: 'json',
+    valueType: 'string',
+    initial: '',
+  },
 } as const satisfies Record<string, NodeSpec>;
 
 export type NodeKind = keyof typeof NODE_REGISTRY;
 
 export type ParamNodeFactoryOptions = ParamNodeOptions;
+
+/** 工作区节点按 dataStore 快照循环分配，模块级计数保证连续新建覆盖不同条目。 */
+let driverIndex = 0;
+let topicIndex = 0;
+
+function emptyDriverInfo() {
+  return {
+    id: '(未指定)',
+    name: '(未指定)',
+    packageName: '',
+    executable: '',
+    launchFile: '',
+    enabled: false,
+    sourcePath: '',
+    sourceLine: 1,
+  };
+}
+
+function emptyTopicInfo() {
+  return {
+    name: '(未指定)',
+    messageType: '',
+    publishers: [],
+    subscribers: [],
+    qos: { reliability: '', durability: '', history: '', depth: 0 },
+    compatible: true,
+    warnings: [],
+  };
+}
 
 /** 构造参数节点的空占位；实际来源 DTO 由 applyParamBinding(loadGraph) 还原。 */
 function emptyParamNode(kind: 'paramValue' | 'paramGroup'): RosuiNode {
@@ -407,6 +465,22 @@ export function createNode(
     return new ScriptNode() as unknown as RosuiNode;
   }
   if (kind === 'paramValue' || kind === 'paramGroup') return emptyParamNode(kind);
+  const { drivers, topics, snapshot } = getWorkspaceData();
+  if (kind === 'workspaceParam') {
+    return new WorkspaceParamNode([...(snapshot?.paramSources ?? [])]) as unknown as RosuiNode;
+  }
+  if (kind === 'workspaceDriver') {
+    const driver = drivers.length
+      ? drivers[driverIndex++ % drivers.length] ?? emptyDriverInfo()
+      : emptyDriverInfo();
+    return new WorkspaceDriverNode(driver) as unknown as RosuiNode;
+  }
+  if (kind === 'workspaceTopic') {
+    const topic = topics.length
+      ? topics[topicIndex++ % topics.length] ?? emptyTopicInfo()
+      : emptyTopicInfo();
+    return new WorkspaceTopicNode(topic) as unknown as RosuiNode;
+  }
   return new RosuiNode(NODE_REGISTRY[kind], onChange);
 }
 

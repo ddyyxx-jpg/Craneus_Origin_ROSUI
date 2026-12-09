@@ -382,6 +382,61 @@ button.toggle.on .toggle-knob { transform: translateX(20px); }
 .editor-pane-graph { display: flex; }
 .editor-pane-ir[data-active='false'] { display: none; }
 .editor-ir-note { padding: 16px; color: #888; font-size: 12px; line-height: 1.5; }
+/* P3：统一 Inspector 只在有选中对象时挂载，限高避免覆盖 ParamBrowser 的展开按钮。 */
+.inspector-pane {
+  flex: 0 0 auto;
+  max-height: 180px;
+  overflow: auto;
+  border-top: 1px solid #333;
+}
+.inspector-pane-title { padding: 8px 12px; font-size: 12px; color: #bbb; }
+.inspector-driver-tabs { display: flex; gap: 4px; flex-wrap: wrap; padding: 4px 8px; }
+.inspector-driver-tabs button {
+  padding: 2px 8px;
+  font-size: 11px;
+  border: 1px solid #3a3a46;
+  border-radius: 4px;
+  background: #262631;
+  color: #bbb;
+  cursor: pointer;
+}
+.inspector-driver-tabs button[aria-selected='true'] { background: #2d6cdf; color: #fff; }
+.inspector-driver-body { padding: 4px 10px; font-size: 11px; }
+.inspector-driver-body pre { margin: 2px 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.inspector-param, .inspector-topic { padding: 6px 10px; font-size: 11px; }
+.inspector-title { font-weight: 600; margin-bottom: 4px; }
+.inspector-param dl { display: grid; grid-template-columns: 48px 1fr; gap: 2px 8px; margin: 0; }
+.inspector-param dt { color: #888; }
+.inspector-param dd { margin: 0; overflow-wrap: anywhere; }
+.topic-warning { color: #ffb36b; background: #3a2a1d; border-radius: 3px; padding: 4px 6px; margin-top: 4px; }
+/* P3：Code Tab 行号/文本必须在编辑面板内可见、可滚动。 */
+.code-view { height: 100%; display: flex; flex-direction: column; }
+.code-view-header { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #333; }
+.code-view-header select { padding: 4px 8px; background: #121217; color: #e8e8e8; border: 1px solid #444; border-radius: 4px; }
+.code-content { flex: 1; overflow: auto; margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5; white-space: normal; }
+.code-line { display: block; white-space: pre; }
+.code-line-number { display: inline-block; width: 4ch; color: #7a7a88; user-select: none; }
+.code-error, .code-truncated { padding: 6px 12px; color: #ff9a9a; font-size: 11px; }
+.code-truncated { color: #c9a86a; }
+/* P3：Topic Graph 列表 + 选中详情 + 流向边，在编辑面板内可滚动。 */
+.topic-graph { height: 100%; display: flex; flex-direction: column; overflow: auto; }
+.topic-graph-header { flex: 0 0 auto; display: flex; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid #333; }
+.topic-graph-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; padding: 8px 12px; }
+.topic-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.topic-graph-topic { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; width: 100%; text-align: left; padding: 6px 8px; border: 1px solid #3a3a46; border-radius: 4px; background: #1c1c24; color: #ddd; font-size: 11px; cursor: pointer; }
+.topic-graph-topic[aria-pressed='true'] { border-color: #2d6cdf; background: #202a3a; }
+.topic-name { font-weight: 600; overflow-wrap: anywhere; }
+.topic-type { color: #8ec7ff; overflow-wrap: anywhere; }
+.topic-qos { color: #9ee9a4; font-family: monospace; font-size: 10px; }
+.topic-endpoints { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; font-size: 10px; }
+.topic-endpoint-label { color: #888; }
+.topic-endpoint { color: #ccc; background: #262631; border-radius: 3px; padding: 1px 4px; }
+.topic-detail { padding: 8px; border: 1px solid #3a3a46; border-radius: 4px; background: #181820; font-size: 11px; overflow-wrap: anywhere; }
+.topic-detail-title { font-weight: 600; margin-bottom: 4px; }
+.topic-edges { display: flex; flex-direction: column; gap: 4px; padding: 0 12px 12px; font-size: 11px; }
+.topic-graph-edge { display: flex; gap: 8px; padding: 4px 8px; background: #181820; border-radius: 3px; }
+.topic-graph-edge.incompatible { color: #ffb36b; }
+.edge-topic { color: #8ec7ff; margin-left: auto; }
 .shell-inspector .param-panel {
   width: 100%;
   flex: 1 1 auto;
@@ -453,6 +508,39 @@ button.toggle.on .toggle-knob { transform: translateX(20px); }
   margin-right: -18px;
   display: inline-block;
   vertical-align: middle;
+}
+/* M6 工作区占位端口行：继承 full 的 .input/.output socket 尺寸，仅补偿到既有中心位置。 */
+.node-lod-placeholder[data-node-kind^='Workspace'] > .input,
+.node-lod-placeholder[data-node-kind^='Workspace'] > .output {
+  position: absolute;
+  left: 6px;
+  right: 0;
+  width: calc(100% - 8.1px);
+  height: 36px;
+  line-height: 36px;
+  text-align: center;
+}
+.node-lod-placeholder[data-node-kind^='Workspace'] > .input {
+  top: 80px;
+}
+.node-lod-placeholder[data-node-kind^='Workspace'] > .output {
+  top: 44px;
+}
+/* 占位 socket 圆点与 full 完全同尺寸（styled-components: 24 + 2*6 = 36）。 */
+.node-lod-placeholder[data-node-kind^='Workspace'] .input-socket,
+.node-lod-placeholder[data-node-kind^='Workspace'] .output-socket {
+  position: absolute !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 100% !important;
+  height: 36px !important;
+  line-height: 36px !important;
+  display: block !important;
+  padding: 0 !important;
+  border: 0 !important;
+  box-sizing: border-box !important;
+  transform: none !important;
+  margin: 0 !important;
 }
 .node-lod-placeholder .input-title,
 .node-lod-placeholder .output-title {

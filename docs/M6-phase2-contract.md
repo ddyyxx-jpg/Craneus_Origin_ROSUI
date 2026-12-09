@@ -1,7 +1,7 @@
 # M6 Phase 2-M1 契约冻结（workspace-agent）
 
 > 状态：冻结 M1 契约。本文只定义跨子代理边界、HTTP/DTO/`.rosui` scaffold/前端客户端接口与门禁。**M1 协议不变**。
-> 契约基线：`feat/m6-phase2-workspace-agent` 初版 @ `865b1cf`；**PR #8 已合并**（普通 merge，state=`MERGED`，mergedAt=`2026-12-03T01:25:09Z`，mergeCommit=`edc1c32eb21e9876623f4173b839ea7c5c36f45b`；远端 main=head=`edc1c32`）；两轮 review 全部 P2 已复核/修复，`p2-gate-final5` 组合 `GATE_PASS` 保留为历史。契约版本 `M1 / protocol 1`，字段增删或语义变更须开新版本并由 lead 批准。M2 / protocol 2 附录见 [`docs/M6-phase2-protocol2.md`](M6-phase2-protocol2.md)，M2 验收见 [`docs/reviews/M6-phase2-m2-acceptance.md`](reviews/M6-phase2-m2-acceptance.md)；本冻结条款不因 M2 改变。
+> 契约基线：`feat/m6-phase2-workspace-agent` 初版 @ `865b1cf`；**PR #8 已合并**（普通 merge，state=`MERGED`，mergedAt=`2026-12-03T01:25:09Z`，mergeCommit=`edc1c32eb21e9876623f4173b839ea7c5c36f45b`；远端 main=head=`edc1c32`）；两轮 review 全部 P2 已复核/修复，`p2-gate-final5` 组合 `GATE_PASS` 保留为历史。**PR #9 已合并 8b12147**（mergeCommit `8b121479f066c0242b145b4766eb5c3052e9f162`，base `main`）。契约版本 `M1 / protocol 1`，字段增删或语义变更须开新版本并由 lead 批准。M2 / protocol 2 附录见 [`docs/M6-phase2-protocol2.md`](M6-phase2-protocol2.md)，M2 验收见 [`docs/reviews/M6-phase2-m2-acceptance.md`](reviews/M6-phase2-m2-acceptance.md)；Phase 3 / protocol 3 附录见 [`docs/M6-phase3-protocol3.md`](M6-phase3-protocol3.md)，实施计划见 [`docs/M6-phase3-plan.md`](M6-phase3-plan.md)，验收见 [`docs/reviews/M6-phase3-acceptance.md`](reviews/M6-phase3-acceptance.md)；本冻结条款不因 M2 或 Phase 3 改变。
 
 ## 1. 范围与非范围
 

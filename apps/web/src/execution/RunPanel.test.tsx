@@ -204,6 +204,16 @@ describe('RunPanel', () => {
     expect(shouldFollowLogs({ scrollHeight: 1200, scrollTop: 660, clientHeight: 300 })).toBe(false);
   });
 
+  it('uses pre-append metrics to resolve follow state without a scroll event', () => {
+    // 新进程首条追加前只有容器 metrics：贴底跟随，上滚则不跟随。
+    expect(shouldFollowLogs({ scrollHeight: 1200, scrollTop: 1160, clientHeight: 80 })).toBe(true);
+    expect(shouldFollowLogs({ scrollHeight: 1200, scrollTop: 200, clientHeight: 80 })).toBe(false);
+    // 显式滚动后的状态由 onScroll 写入并保持，不受后续大批量追加影响。
+    const beforeAppend = { scrollHeight: 1200, scrollTop: 1100, clientHeight: 80 };
+    expect(shouldFollowLogs(beforeAppend)).toBe(true);
+    expect(shouldFollowLogs({ scrollHeight: 1800, scrollTop: 1100, clientHeight: 80 })).toBe(false);
+  });
+
   it('accepts only increasing seq lines in appendLogs', () => {
     const first = appendLogs([], [logLine(1), logLine(2), logLine(3)]);
     expect(first.map((line) => line.seq)).toEqual([1, 2, 3]);

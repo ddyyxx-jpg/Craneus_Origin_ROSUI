@@ -134,6 +134,118 @@ test.describe('M6 Phase 2-M2 execution run panel', () => {
     await expect(page.getByTestId('run-log-truncated')).toBeVisible();
   });
 
+  test('600-line burst renders at most 500 log lines with the display-limit notice', async ({ page }) => {
+    await page.goto('/');
+    await page.getByTestId('settings-execution-dry-run').uncheck();
+    await page.evaluate(() => {
+      const bridge = window as unknown as { __rosuiM2LogBurst?: number };
+      bridge.__rosuiM2LogBurst = 600;
+    });
+    await page.getByTestId('run-template').selectOption('build');
+    await page.getByTestId('run-plan').click();
+    await page.getByTestId('run-execute').click();
+    await page.getByTestId('run-confirm-accept').click();
+    await expect(page.getByTestId('run-log-line').first()).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId('run-log-line')).toHaveCount(500, { timeout: 5_000 });
+    await expect(page.getByTestId('run-log-limit')).toBeVisible();
+    const count = await page.getByTestId('run-log-line').count();
+    expect(count).toBeLessThanOrEqual(500);
+    await page.evaluate(() => {
+      delete (window as unknown as { __rosuiM2LogBurst?: number }).__rosuiM2LogBurst;
+    });
+  });
+
+  test('2100-line burst reports persistent ring-buffer truncation', async ({ page }) => {
+    await page.goto('/');
+    await page.getByTestId('settings-execution-dry-run').uncheck();
+    await page.evaluate(() => {
+      const bridge = window as unknown as { __rosuiM2LogBurst?: number };
+      bridge.__rosuiM2LogBurst = 2100;
+    });
+    await page.getByTestId('run-template').selectOption('build');
+    await page.getByTestId('run-plan').click();
+    await page.getByTestId('run-execute').click();
+    await page.getByTestId('run-confirm-accept').click();
+    await expect(page.getByTestId('run-log-truncated')).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId('run-log-line')).toHaveCount(500, { timeout: 5_000 });
+    await expect(page.getByTestId('run-log-limit')).toBeVisible();
+    await page.evaluate(() => {
+      delete (window as unknown as { __rosuiM2LogBurst?: number }).__rosuiM2LogBurst;
+    });
+  });
+
+  test('scrolling to top stops auto-follow until the container returns to bottom', async ({ page }) => {
+    await page.goto('/');
+    await page.getByTestId('settings-execution-dry-run').uncheck();
+    await page.evaluate(() => {
+      const bridge = window as unknown as { __rosuiM2LogBurst?: number };
+      bridge.__rosuiM2LogBurst = 600;
+    });
+    await page.getByTestId('run-template').selectOption('build');
+    await page.getByTestId('run-plan').click();
+    await page.getByTestId('run-execute').click();
+    await page.getByTestId('run-confirm-accept').click();
+    await expect(page.getByTestId('run-log-line')).toHaveCount(500, { timeout: 5_000 });
+
+    const log = page.getByTestId('run-log');
+    await log.evaluate((element) => { element.scrollTop = 0; });
+    await expect.poll(() => log.evaluate((element) => element.scrollTop)).toBe(0);
+    const beforeTop = await log.evaluate((element) => element.scrollTop);
+    await expect(page.getByTestId('run-log-line').first()).toContainText('mock: burst line 101', { timeout: 5_000 });
+    expect(await log.evaluate((element) => element.scrollTop)).toBe(beforeTop);
+
+    await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect.poll(() => log.evaluate((element) => {
+      return element.scrollHeight - element.scrollTop - element.clientHeight <= 40;
+    })).toBe(true);
+    const beforeFollow = await log.evaluate((element) => ({
+      scrollTop: element.scrollTop,
+      scrollHeight: element.scrollHeight,
+    }));
+    await expect.poll(() => log.evaluate((element) => element.scrollHeight > 0
+      && element.scrollHeight - element.scrollTop - element.clientHeight <= 40
+      && (element.scrollTop > 0 || element.scrollHeight === beforeFollow.scrollHeight)
+    )).toBe(true);
+    const afterFollow = await log.evaluate((element) => ({
+      scrollTop: element.scrollTop,
+      scrollHeight: element.scrollHeight,
+    }));
+    expect(afterFollow.scrollHeight).toBeGreaterThanOrEqual(beforeFollow.scrollHeight);
+    await page.evaluate(() => {
+      delete (window as unknown as { __rosuiM2LogBurst?: number }).__rosuiM2LogBurst;
+    });
+  });
+
+  test('starting a new process follows its first log even after scrolling up on the previous one', async ({ page }) => {
+    await page.goto('/');
+    await page.getByTestId('settings-execution-dry-run').uncheck();
+    await page.evaluate(() => {
+      const bridge = window as unknown as { __rosuiM2LogBurst?: number };
+      bridge.__rosuiM2LogBurst = 600;
+    });
+    await page.getByTestId('run-template').selectOption('build');
+    await page.getByTestId('run-plan').click();
+    await page.getByTestId('run-execute').click();
+    await page.getByTestId('run-confirm-accept').click();
+    await expect(page.getByTestId('run-log-line')).toHaveCount(500, { timeout: 5_000 });
+    const log = page.getByTestId('run-log');
+    await log.evaluate((element) => { element.scrollTop = 0; });
+
+    await page.getByTestId('run-stop').click();
+    await expect(page.getByTestId('run-phase')).toHaveText('idle');
+    await page.getByTestId('run-plan').click();
+    await expect(page.getByTestId('run-phase')).toHaveText('planned');
+    await page.getByTestId('run-execute').click();
+    await page.getByTestId('run-confirm-accept').click();
+    await expect(page.getByTestId('run-process-id')).toHaveText('mock-process-2');
+    await expect.poll(() => log.evaluate((element) => {
+      return element.scrollTop > 0 || element.scrollHeight - element.scrollTop - element.clientHeight <= 40;
+    }), { timeout: 5_000 }).toBe(true);
+    await page.evaluate(() => {
+      delete (window as unknown as { __rosuiM2LogBurst?: number }).__rosuiM2LogBurst;
+    });
+  });
+
   test('WRITE_DISABLED denial surfaces in the error region', async ({ page }) => {
     await page.goto('/');
     await page.getByTestId('run-plan').click();

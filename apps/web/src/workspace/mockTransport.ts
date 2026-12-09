@@ -428,6 +428,7 @@ function executionPlan(body: Record<string, unknown>): ExecutionPlanResult {
 
 const MOCK_PROCESSES: ProcessInfo[] = [];
 const MOCK_PROCESS_START_MS = new Map<string, number>();
+const MOCK_PROCESS_LOG_HIGH_WATER = new Map<string, number>();
 
 // 后端 process.py 已合并 stdout/stderr，统一标记为 stdout，避免前端再区分两个流。
 const MOCK_LOG_TEMPLATES: readonly string[] = [
@@ -437,6 +438,11 @@ const MOCK_LOG_TEMPLATES: readonly string[] = [
   'mock: heartbeat 2',
   'mock: waiting for shutdown',
 ];
+
+/** 后端环形缓冲为 2000 行；extra 用于测试 e2e 展示上限与截断提示。 */
+export function mockBurstLine(seq: number): string {
+  return `mock: burst line ${seq}`;
+}
 
 export interface MockAgentTransport extends AgentTransport {
   readonly calls: AgentEnvelopeCall[];
@@ -461,6 +467,7 @@ export function createMockAgentTransport(): MockAgentTransport {
       const globals = globalThis as unknown as {
         __rosuiM2NextError?: { code?: unknown; message?: unknown };
         __rosuiM2NextTruncated?: boolean;
+        __rosuiM2LogBurst?: unknown;
       };
       const nextError = globals.__rosuiM2NextError;
       if (nextError) {
@@ -683,22 +690,28 @@ export function createMockAgentTransport(): MockAgentTransport {
           });
         }
         const startedAt = MOCK_PROCESS_START_MS.get(processId) ?? 0;
-        const emitted = Math.min(
-          MOCK_LOG_TEMPLATES.length,
-          Math.floor((now - startedAt) / 300) + 1,
-        );
-        const running = process.running && emitted < MOCK_LOG_TEMPLATES.length;
+        const isBurst = typeof globals.__rosuiM2LogBurst === 'number';
+        const burst = isBurst ? Math.max(0, Math.trunc(globals.__rosuiM2LogBurst as number)) : 0;
+        const emitted = isBurst
+          ? burst
+          : Math.min(MOCK_LOG_TEMPLATES.length, Math.floor((now - startedAt) / 300) + 1);
+        const running = process.running && (isBurst || emitted < MOCK_LOG_TEMPLATES.length);
         const exitCode = running ? null : process.running ? null : process.exitCode;
-        const lines = MOCK_LOG_TEMPLATES.slice(Math.min(after, emitted), emitted).map(
-          (text, index) => ({
-            seq: Math.min(after, emitted) + index + 1,
+        const lines = Array.from({ length: Math.max(0, emitted - after) }, (_, index) => {
+          const seq = after + index + 1;
+          return {
+            seq,
             stream: 'stdout',
-            text,
-            at: new Date(startedAt + (Math.min(after, emitted) + index) * 300).toISOString(),
-          }),
-        );
+            text: isBurst ? mockBurstLine(seq) : MOCK_LOG_TEMPLATES[seq - 1] ?? 'mock: heartbeat',
+            at: new Date(startedAt + (seq - 1) * 300).toISOString(),
+          };
+        });
         const nextTruncated = globals.__rosuiM2NextTruncated === true;
         if (nextTruncated) delete globals.__rosuiM2NextTruncated;
+        // 持久 ring buffer：每个进程按已累计行数判定，超过 2000 后每次响应都报告截断。
+        const highWater = Math.max(MOCK_PROCESS_LOG_HIGH_WATER.get(processId) ?? 0, emitted);
+        MOCK_PROCESS_LOG_HIGH_WATER.set(processId, highWater);
+        const truncated = nextTruncated || highWater > 2000;
         const data: ExecutionLogsData = {
           protocol: 4,
           processId,
@@ -707,7 +720,7 @@ export function createMockAgentTransport(): MockAgentTransport {
           nextSeq: Math.max(after, emitted) + 1,
           running,
           exitCode,
-          truncated: nextTruncated,
+          truncated,
         };
         return Promise.resolve(success(data) as ApiEnvelope<T>);
       }

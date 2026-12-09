@@ -357,6 +357,65 @@ describe('mockTransport M2 routes', () => {
     expect(second.ok).toBe(true);
   });
 
+  it('generates burst logs via window.__rosuiM2LogBurst and reports ring-buffer truncation', async () => {
+    const m2 = createM2Client(createMockAgentTransport());
+    const bridge = globalThis as unknown as {
+      __rosuiM2LogBurst?: unknown;
+    };
+    const start = await m2.startExecution({
+      workspaceRoot: MOCK_ROOTS[0]!.path,
+      templateId: 'build',
+      dryRun: false,
+      allowExecute: true,
+    });
+    if (!start.ok || start.data.dryRun) throw new Error('missing started process');
+    const processId = start.data.processId;
+
+    bridge.__rosuiM2LogBurst = 600;
+    const small = await m2.executionLogs({ processId, after: 0 });
+    if (!small.ok) throw new Error(small.error.message);
+    expect(small.data.lines).toHaveLength(600);
+    expect(small.data.lines.slice(0, 3).map((line) => line.seq)).toEqual([1, 2, 3]);
+    expect(small.data.lines.slice(-3).map((line) => line.seq)).toEqual([598, 599, 600]);
+    expect(small.data.lines.every((line) => line.text.startsWith('mock: burst line '))).toBe(true);
+    expect(small.data.nextSeq).toBe(601);
+    expect(small.data.truncated).toBe(false);
+    expect(small.data.running).toBe(true);
+
+    const later = await m2.executionLogs({ processId, after: 599 });
+    if (!later.ok) throw new Error(later.error.message);
+    expect(later.data.lines).toHaveLength(1);
+    expect(later.data.lines[0]?.seq).toBe(600);
+    expect(later.data.nextSeq).toBe(601);
+    expect(later.data.running).toBe(true);
+
+    // 重启进程以模拟新一轮日志；mock 中进程身份单调递增。
+    const secondStart = await m2.startExecution({
+      workspaceRoot: MOCK_ROOTS[0]!.path,
+      templateId: 'build',
+      dryRun: false,
+      allowExecute: true,
+    });
+    if (!secondStart.ok || secondStart.data.dryRun) throw new Error('missing second process');
+    const secondProcessId = secondStart.data.processId;
+
+    bridge.__rosuiM2LogBurst = 2100;
+    const large = await m2.executionLogs({ processId: secondProcessId, after: 0 });
+    if (!large.ok) throw new Error(large.error.message);
+    expect(large.data.lines).toHaveLength(2100);
+    expect(large.data.lines.at(-1)?.seq).toBe(2100);
+    expect(large.data.nextSeq).toBe(2101);
+    expect(large.data.truncated).toBe(true);
+
+    bridge.__rosuiM2LogBurst = 600;
+    const afterLarge = await m2.executionLogs({ processId: secondProcessId, after: 2100 });
+    if (!afterLarge.ok) throw new Error(afterLarge.error.message);
+    expect(afterLarge.data.lines).toEqual([]);
+    expect(afterLarge.data.truncated).toBe(true);
+
+    delete bridge.__rosuiM2LogBurst;
+  });
+
   it('applies a one-shot truncated flag from window.__rosuiM2NextTruncated on logs', async () => {
     const m2 = createM2Client(createMockAgentTransport());
     const start = await m2.startExecution({

@@ -112,6 +112,14 @@ function toWritableJson(value: ParamSourceJsonValue): ParamJsonValue {
         );
 }
 
+/** +Topic 工具栏专用循环选择；只在 topics 非空时推进游标，不依赖 +Driver 的模块级计数。 */
+export function nextToolbarTopic(topics: readonly TopicInfo[], cursor: { index: number }): TopicInfo | null {
+  if (topics.length === 0) return null;
+  const topic = topics[cursor.index % topics.length]!;
+  cursor.index += 1;
+  return topic;
+}
+
 const STATUS_TEXT: Record<RosStatus, string> = {
   idle: '未连接',
   connecting: '连接中…',
@@ -164,6 +172,8 @@ export function App() {
   };
   const workspaceControllerRef = useRef<WorkspaceController | null>(null);
   const transportRef = useRef<AgentTransport | null>(null);
+  // +Topic 工具栏循环游标；与 +Driver（core/rete/nodes.ts 的 topicIndex/driverIndex）对称，互不共享。
+  const toolbarTopicCursorRef = useRef({ index: 0 });
   const m2ClientRef = useRef<ReturnType<typeof createM2Client> | null>(null);
   const m3ClientRef = useRef<ReturnType<typeof createM3Client> | null>(null);
   if (!workspaceControllerRef.current) {
@@ -1218,15 +1228,17 @@ export function App() {
         disabled={!ready}
         onClick={() => {
           const store = getWorkspaceData();
-          const topic: TopicInfo = store.topics[0] ?? {
-            name: '(未指定)',
-            messageType: '',
-            publishers: [],
-            subscribers: [],
-            qos: { reliability: '', durability: '', history: '', depth: 0 },
-            compatible: true,
-            warnings: [],
-          };
+          // 与 core 的 createNode('workspaceTopic') 对称：循环分配而非固定 topics[0]；
+          // 用独立 ref 游标，不触碰 +Driver 的循环计数。
+          const topic: TopicInfo = nextToolbarTopic(store.topics, toolbarTopicCursorRef.current) ?? {
+                name: '(未指定)',
+                messageType: '',
+                publishers: [],
+                subscribers: [],
+                qos: { reliability: '', durability: '', history: '', depth: 0 },
+                compatible: true,
+                warnings: [],
+              };
           addWorkspaceNode('workspaceTopic', 240, 180, (node) => {
             if (node instanceof WorkspaceTopicNode) node.topic = topic;
           });

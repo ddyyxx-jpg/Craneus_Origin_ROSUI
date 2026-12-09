@@ -509,6 +509,39 @@ button.toggle.on .toggle-knob { transform: translateX(20px); }
   display: inline-block;
   vertical-align: middle;
 }
+/* M6 工作区占位端口行：继承 full 的 .input/.output socket 尺寸，仅补偿到既有中心位置。 */
+.node-lod-placeholder[data-node-kind^='Workspace'] > .input,
+.node-lod-placeholder[data-node-kind^='Workspace'] > .output {
+  position: absolute;
+  left: 6px;
+  right: 0;
+  width: calc(100% - 8.1px);
+  height: 36px;
+  line-height: 36px;
+  text-align: center;
+}
+.node-lod-placeholder[data-node-kind^='Workspace'] > .input {
+  top: 80px;
+}
+.node-lod-placeholder[data-node-kind^='Workspace'] > .output {
+  top: 44px;
+}
+/* 占位 socket 圆点与 full 完全同尺寸（styled-components: 24 + 2*6 = 36）。 */
+.node-lod-placeholder[data-node-kind^='Workspace'] .input-socket,
+.node-lod-placeholder[data-node-kind^='Workspace'] .output-socket {
+  position: absolute !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 100% !important;
+  height: 36px !important;
+  line-height: 36px !important;
+  display: block !important;
+  padding: 0 !important;
+  border: 0 !important;
+  box-sizing: border-box !important;
+  transform: none !important;
+  margin: 0 !important;
+}
 .node-lod-placeholder .input-title,
 .node-lod-placeholder .output-title {
   display: inline-block;

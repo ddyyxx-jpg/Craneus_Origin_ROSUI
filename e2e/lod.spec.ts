@@ -171,13 +171,13 @@ test.describe('LOD 几何与阈值', () => {
             const socket = node.querySelector<HTMLElement>(`[data-testid="${side}-socket"]`);
             if (!socket) return undefined;
             const sr = socket.getBoundingClientRect();
-            // 经典节点的 socket 圆点位于外层 span 左端（宽 24px）；占位 span 满行、圆点居中。
+            // 评审 P2：不再硬编码 24px，直接读取圆点自身 getBoundingClientRect 宽高。
             const cx = sr.left + sr.width / 2;
             return {
               dx: (cx - nr.left) / k,
               dy: (sr.top + sr.height / 2 - nr.top) / k,
-              w: 24,
-              h: 24,
+              w: sr.width / k,
+              h: sr.height / k,
             };
           };
           return {

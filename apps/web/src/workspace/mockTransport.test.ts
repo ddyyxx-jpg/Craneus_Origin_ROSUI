@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createAgentClient } from '../services/agentClient';
 import { createM2Client } from '../services/m2Client';
-import { createMockAgentTransport } from './mockTransport';
+import { createM3Client } from '../services/m3Client';
+import { createMockAgentTransport, MOCK_ROOTS } from './mockTransport';
 
 describe('mockTransport M2 routes', () => {
   it('exposes launch_arg/defaultValue on a param source fixture', async () => {
@@ -12,6 +13,49 @@ describe('mockTransport M2 routes', () => {
     const source = opened.data.snapshot.paramSources.find((item) => item.launchArg === true);
     expect(source).toBeDefined();
     expect(source?.defaultValue).toBe(1);
+  });
+
+  it('returns protocol 3 envelopes and error codes for drivers/topics/file-read v3 routes', async () => {
+    const transport = createMockAgentTransport();
+    const m3 = createM3Client(transport);
+    const root = MOCK_ROOTS[0]!.path;
+    const badRoot = '/home/ddyyxx/ROSWORK/outside_ws';
+
+    const drivers = await m3.scanDrivers({ root });
+    expect(drivers.ok && drivers.data.protocol).toBe(3);
+    expect(drivers.ok && drivers.data.root).toBe(root);
+    expect(drivers.ok && Array.isArray(drivers.data.drivers)).toBe(true);
+    const badDrivers = await m3.scanDrivers({ root: badRoot });
+    expect(badDrivers.ok).toBe(false);
+    if (!badDrivers.ok) expect(badDrivers.error.code).toBe('ROOT_NOT_ALLOWED');
+
+    const topics = await m3.scanTopics({ root });
+    expect(topics.ok && topics.data.protocol).toBe(3);
+    expect(topics.ok && topics.data.source).toBe('fixture');
+    const badTopics = await m3.scanTopics({ root: badRoot });
+    expect(badTopics.ok).toBe(false);
+    if (!badTopics.ok) expect(badTopics.error.code).toBe('ROOT_NOT_ALLOWED');
+    const badTopicFilter = await transport.request('POST', '/api/v3/topics/scan', { root, topics: [42] });
+    expect(badTopicFilter.ok).toBe(false);
+    if (!badTopicFilter.ok) expect(badTopicFilter.error.code).toBe('BAD_REQUEST');
+
+    const opened = await createAgentClient(transport).openWorkspace({ root });
+    if (!opened.ok) throw new Error(opened.error.message);
+    const knownFile = opened.data.snapshot.parameterFiles[0]?.path;
+    if (!knownFile) throw new Error('missing mock parameter file');
+    const read = await m3.readFile({ path: knownFile, startLine: 1, maxLines: 10 });
+    expect(read.ok && read.data.protocol).toBe(3);
+    expect(read.ok && read.data.path).toBe(knownFile);
+    expect(read.ok && read.data.lines[0]?.number).toBe(1);
+    const missing = await m3.readFile({ path: `${root}/missing/file.yaml` });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.error.code).toBe('NOT_FOUND');
+    const badWindow = await m3.readFile({ path: knownFile, startLine: 0, maxLines: 10 });
+    expect(badWindow.ok).toBe(false);
+    if (!badWindow.ok) expect(badWindow.error.code).toBe('BAD_REQUEST');
+    const badPath = await transport.request('POST', '/api/v3/file/read', { path: 42 });
+    expect(badPath.ok).toBe(false);
+    if (!badPath.ok) expect(badPath.error.code).toBe('BAD_REQUEST');
   });
 
   it('returns protocol 2 envelopes for preview, write, plan, start, stop and processes', async () => {

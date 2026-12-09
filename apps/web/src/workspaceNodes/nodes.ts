@@ -1,9 +1,89 @@
 import { ClassicPreset } from 'rete';
 import type { ParamBinding } from '@rosui/ir';
 import type { DriverInfo, TopicInfo } from '../services/m3Client';
-import type { ParamSourceRef } from '../services/agentClient';
+import type { ParamSourceRef, ParamSourceValueType } from '../services/agentClient';
 
 const SOCKET_TYPE = 'string';
+
+const PARAM_VALUE_TYPES: readonly ParamSourceValueType[] = [
+  'double', 'integer', 'boolean', 'string', 'string_array', 'double_array', 'nested', 'unknown',
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validText(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function validLine(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
+
+function validColumn(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+/** 旧/畸形 JSON 一律拒绝：字段级校验保证 renderer 不会拿到 undefined 的 keyPath/qos 再 .map。 */
+function isValidParamSource(value: unknown): value is ParamSourceRef {
+  if (!isRecord(value)) return false;
+  return (
+    validText(value.sourceId) &&
+    validText(value.filePath) &&
+    typeof value.relativePath === 'string' &&
+    validLine(value.line) &&
+    validColumn(value.column) &&
+    validText(value.keyPath) &&
+    (value.group === null || typeof value.group === 'string') &&
+    typeof value.name === 'string' &&
+    PARAM_VALUE_TYPES.includes(value.valueType as ParamSourceValueType) &&
+    'value' in value &&
+    typeof value.editableInVscode === 'boolean'
+  );
+}
+
+function isValidDriver(value: unknown): value is DriverInfo {
+  if (!isRecord(value)) return false;
+  return (
+    validText(value.id) &&
+    validText(value.name) &&
+    typeof value.packageName === 'string' &&
+    typeof value.executable === 'string' &&
+    typeof value.launchFile === 'string' &&
+    typeof value.enabled === 'boolean' &&
+    typeof value.sourcePath === 'string' &&
+    validLine(value.sourceLine) &&
+    (value.reason === undefined || typeof value.reason === 'string')
+  );
+}
+
+function isValidEndpoint(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.node === 'string' &&
+    typeof value.namespace === 'string' &&
+    typeof value.gid === 'string'
+  );
+}
+
+function isValidTopic(value: unknown): value is TopicInfo {
+  if (!isRecord(value)) return false;
+  const qos = value.qos;
+  return (
+    validText(value.name) &&
+    typeof value.messageType === 'string' &&
+    Array.isArray(value.publishers) && value.publishers.every(isValidEndpoint) &&
+    Array.isArray(value.subscribers) && value.subscribers.every(isValidEndpoint) &&
+    isRecord(qos) &&
+    typeof qos.reliability === 'string' &&
+    typeof qos.durability === 'string' &&
+    typeof qos.history === 'string' &&
+    typeof qos.depth === 'number' && Number.isInteger(qos.depth) && qos.depth >= 0 &&
+    typeof value.compatible === 'boolean' &&
+    Array.isArray(value.warnings) && value.warnings.every((item) => typeof item === 'string')
+  );
+}
 
 export type WorkspaceNodePayload =
   | { kind: 'param'; sources: ParamSourceRef[] }
@@ -68,9 +148,15 @@ abstract class WorkspaceNode extends ClassicPreset.Node {
       const parsed: unknown = JSON.parse(binding.value);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
       const record = parsed as Record<string, unknown>;
-      if (record.kind === 'param' && Array.isArray(record.sources)) return { kind: 'param', sources: record.sources as ParamSourceRef[] };
-      if (record.kind === 'driver' && record.driver) return { kind: 'driver', driver: record.driver as DriverInfo };
-      if (record.kind === 'topic' && record.topic) return { kind: 'topic', topic: record.topic as TopicInfo };
+      if (record.kind === 'param' && Array.isArray(record.sources) && record.sources.every(isValidParamSource)) {
+        return { kind: 'param', sources: record.sources };
+      }
+      if (record.kind === 'driver' && isValidDriver(record.driver)) {
+        return { kind: 'driver', driver: record.driver };
+      }
+      if (record.kind === 'topic' && isValidTopic(record.topic)) {
+        return { kind: 'topic', topic: record.topic };
+      }
       return null;
     } catch {
       return null;

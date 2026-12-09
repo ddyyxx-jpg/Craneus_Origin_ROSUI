@@ -117,12 +117,55 @@ class V3RouteTest(unittest.TestCase):
         link = Path(self.root) / "link.txt"
         try:
             link.symlink_to(outside)
+            # 软链 canonicalize 到越界目标后在 allowedRoots 检查阶段拒绝。
             self.assertEqual(
                 self._v3("file/read", {"path": str(link)})["error"]["code"],
-                "PATH_ESCAPE",
+                "ROOT_NOT_ALLOWED",
             )
         except (OSError, NotImplementedError):  # pragma: no cover - exotic FS
             pass
+
+    def test_file_read_size_limit_and_non_utf8(self) -> None:
+        oversized = Path(self.root) / "oversized.txt"
+        oversized.write_bytes(b"x" * (1024 * 1024 + 1))
+        self.assertEqual(
+            self._v3("file/read", {"path": str(oversized)})["error"]["code"],
+            "BAD_REQUEST",
+        )
+        non_utf8 = Path(self.root) / "latin.txt"
+        non_utf8.write_bytes(b"caf\xe9\n")
+        self.assertEqual(
+            self._v3("file/read", {"path": str(non_utf8)})["error"]["code"],
+            "BAD_REQUEST",
+        )
+
+    def test_file_read_rejects_directory_device_and_symlink_loop(self) -> None:
+        self.assertEqual(
+            self._v3("file/read", {"path": self.root})["error"]["code"],
+            "NOT_FOUND",
+        )
+        device = Path(self.root) / "device"
+        try:
+            device.symlink_to("/dev/null")
+        except (OSError, NotImplementedError):  # pragma: no cover - exotic FS
+            pass
+        else:
+            options = {"allowedRoots": [self.root, "/dev"]}
+            response = v3_routes.handle_v3_request(
+                "POST", "/api/v3/file/read", {"path": str(device)}, options=options
+            )
+            self.assertEqual(response["error"]["code"], "NOT_FOUND")
+        first = Path(self.root) / "loop-a"
+        second = Path(self.root) / "loop-b"
+        try:
+            first.symlink_to(second)
+            second.symlink_to(first)
+        except (OSError, NotImplementedError):  # pragma: no cover - exotic FS
+            return
+        self.assertEqual(
+            self._v3("file/read", {"path": str(first)})["error"]["code"],
+            "PATH_ESCAPE",
+        )
 
     def test_dispatch_missing_token_and_protocol(self) -> None:
         (Path(self.root) / "demo.launch.xml").write_text(

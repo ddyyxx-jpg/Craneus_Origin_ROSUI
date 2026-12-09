@@ -129,6 +129,61 @@ class TopicScannerTest(unittest.TestCase):
             topic_scanner.scan_topics(self.root)
         self.assertEqual(before, sorted(str(path) for path in Path(self.root).rglob("*")))
 
+    def test_topic_info_failure_emits_warning_without_fake_topic(self) -> None:
+        def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if argv[-1] == "-t":
+                return subprocess.CompletedProcess(argv, 0, LIST_TEXT, "")
+            return subprocess.CompletedProcess(argv, 1, "", "boom")
+
+        with (
+            mock.patch.object(topic_scanner.shutil, "which", return_value="/usr/bin/ros2"),
+            mock.patch.object(topic_scanner.subprocess, "run", side_effect=fake_run),
+        ):
+            result = topic_scanner.scan_topics(self.root)
+        self.assertEqual(result["source"], "ros2-cli")
+        self.assertEqual(result["topics"], [])
+        self.assertTrue(any("topic info failed" in warning for warning in result["warnings"]))
+
+    def test_topic_count_and_output_caps(self) -> None:
+        many = "\n".join(f"/t{i} [std_msgs/msg/Empty]" for i in range(70)) + "\n"
+        huge_stdout = "x" * (1024 * 1024 + 10)
+
+        def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            stdout = huge_stdout if argv[-1] == "-t" else INFO_TEXT
+            stderr = "y" * (1024 * 1024 + 10) if argv[-1] != "-t" else ""
+            return subprocess.CompletedProcess(argv, 0, stdout, stderr)
+
+        with (
+            mock.patch.object(topic_scanner.shutil, "which", return_value="/usr/bin/ros2"),
+            mock.patch.object(topic_scanner.subprocess, "run", side_effect=fake_run),
+        ):
+            huge = topic_scanner.scan_topics(self.root)
+        self.assertTrue(any("stdout exceeds 1MB" in warning for warning in huge["warnings"]))
+
+        def fake_many(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            stdout = many if argv[-1] == "-t" else INFO_TEXT
+            return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+        with (
+            mock.patch.object(topic_scanner.shutil, "which", return_value="/usr/bin/ros2"),
+            mock.patch.object(topic_scanner.subprocess, "run", side_effect=fake_many),
+        ):
+            capped = topic_scanner.scan_topics(self.root)
+        self.assertEqual(len(capped["topics"]), 64)
+        self.assertTrue(any("capped at 64" in warning for warning in capped["warnings"]))
+
+        def fake_stderr(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if argv[-3:] == ["topic", "list", "-t"]:
+                return subprocess.CompletedProcess(argv, 0, LIST_TEXT, "")
+            return subprocess.CompletedProcess(argv, 1, "", "y" * (1024 * 1024 + 10))
+
+        with (
+            mock.patch.object(topic_scanner.shutil, "which", return_value="/usr/bin/ros2"),
+            mock.patch.object(topic_scanner.subprocess, "run", side_effect=fake_stderr),
+        ):
+            stderr_capped = topic_scanner.scan_topics(self.root)
+        self.assertTrue(any("stderr exceeds 1MB" in warning for warning in stderr_capped["warnings"]))
+
 
 if __name__ == "__main__":
     unittest.main()

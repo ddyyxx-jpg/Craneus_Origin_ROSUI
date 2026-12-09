@@ -7,7 +7,9 @@ frozen ``{ ok, data?, error? }`` envelope.
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
 from typing import Any, Optional
 
 from ..scanner.driver_scanner import scan_drivers
@@ -116,21 +118,31 @@ def _file_read(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
     if isinstance(max_lines, bool) or not isinstance(max_lines, int) or not 1 <= max_lines <= _MAX_LINES:
         raise AgentError("BAD_REQUEST", f"maxLines must be between 1 and {_MAX_LINES}")
 
-    if os.path.islink(value):
-        raise AgentError("PATH_ESCAPE", "symlink files are not readable")
     resolved = ensure_allowed_root(value, options.get("allowedRoots", []))
-    if os.path.isfile(value) and os.path.islink(value):
-        raise AgentError("PATH_ESCAPE", "symlink files are not readable")
-    if not os.path.isfile(resolved):
-        raise AgentError("NOT_FOUND", "file does not exist")
-    if os.path.getsize(resolved) > _MAX_FILE_BYTES:
-        raise AgentError("BAD_REQUEST", "file exceeds 1MB limit")
-
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        with open(resolved, "rb") as handle:
-            raw = handle.read(_MAX_FILE_BYTES + 1)
-    except OSError:
-        raise AgentError("NOT_FOUND", "file is not readable")
+        fd = os.open(resolved, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise AgentError("PATH_ESCAPE", "symlink files are not readable") from exc
+        if exc.errno == errno.ENOTDIR:
+            raise AgentError("NOT_FOUND", "file does not exist") from exc
+        raise AgentError("NOT_FOUND", "file is not readable") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise AgentError("NOT_FOUND", "file does not exist")
+        if info.st_size > _MAX_FILE_BYTES:
+            raise AgentError("BAD_REQUEST", "file exceeds 1MB limit")
+        try:
+            with os.fdopen(fd, "rb") as handle:
+                fd = -1
+                raw = handle.read(_MAX_FILE_BYTES + 1)
+        except OSError as exc:
+            raise AgentError("NOT_FOUND", "file is not readable") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
     if len(raw) > _MAX_FILE_BYTES or b"\x00" in raw:
         raise AgentError("BAD_REQUEST", "binary files are not readable")
     try:

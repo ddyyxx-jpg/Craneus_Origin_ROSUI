@@ -71,8 +71,8 @@ function nodeKind(data: NodeData): string {
 
 /**
  * 工作区节点占位骨架：与 full 渲染的 NodeShell 顺序一致（title→output→input）。
- * 端口行用 input-socket-row/output-socket-row 类名避免命中 .node-shell .input/.output 的
- * 应用内边距规则；绝对定位的 row/socket 与 classic preset 的 y=62/98 对齐。
+ * 端口行复用 classic `.output/.input` 包装与 RefSocket 默认尺寸，宽高与 full 一致；
+ * 占位专属 CSS 负责对齐中心，不影响 full 节点或其它节点。
  */
 function WorkspaceNodeSkeleton({
   data,
@@ -111,9 +111,9 @@ function WorkspaceNodeSkeleton({
     >
       <div className="title" data-testid="title">{data.label}</div>
       <div
-        className="output-socket-row"
+        className="output"
         data-testid="output-out"
-        style={{ position: 'absolute', left: 0, right: 0, top: 28, height: 52, lineHeight: '52px', textAlign: 'center' }}
+        style={{ position: 'absolute', left: 6, right: 0, top: 44, width: 'calc(100% - 8.1px)', height: 36, lineHeight: '36px', textAlign: 'center' }}
       >
         <span className="output-title" data-testid="output-title">out</span>
         <RefSocket
@@ -123,14 +123,13 @@ function WorkspaceNodeSkeleton({
           nodeId={data.id}
           emit={emit}
           payload={(data.outputs.out as { socket?: unknown } | undefined)?.socket}
-          style={{ position: 'absolute', left: 0, right: 0, top: 0, margin: 0, textAlign: 'center' }}
           data-testid="output-socket"
         />
       </div>
       <div
-        className="input-socket-row"
+        className="input"
         data-testid={`input-${kind.toLowerCase()}`}
-        style={{ position: 'absolute', left: 0, right: 0, top: 64, height: 52, lineHeight: '52px', textAlign: 'center' }}
+        style={{ position: 'absolute', left: 6, right: 0, top: 80, width: 'calc(100% - 8.1px)', height: 36, lineHeight: '36px', textAlign: 'center' }}
       >
         <RefSocket
           name="input-socket"
@@ -139,7 +138,6 @@ function WorkspaceNodeSkeleton({
           nodeId={data.id}
           emit={emit}
           payload={Object.values(data.inputs)[0]?.socket}
-          style={{ position: 'absolute', left: 0, right: 0, top: 0, margin: 0, textAlign: 'center' }}
           data-testid="input-socket"
         />
         <span className="input-title" data-testid="input-title">{kind}</span>

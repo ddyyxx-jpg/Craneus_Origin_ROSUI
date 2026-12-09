@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 try:
     from _bootstrap import install  # noqa: E402
@@ -14,6 +15,7 @@ except ImportError:  # pragma: no cover - root-level discovery only
 
 install()
 
+from rosui_agent.scanner import driver_scanner as ds  # noqa: E402
 from rosui_agent.scanner.driver_scanner import scan_drivers  # noqa: E402
 
 
@@ -91,6 +93,43 @@ def generate_launch_description():
         )
         drivers = scan_drivers(self.root)["drivers"]
         self.assertEqual([item["name"] for item in drivers], ["a", "b"])
+
+    def test_oversized_launch_is_warned_and_skipped(self) -> None:
+        launch = Path(self.root) / "huge.launch.py"
+        launch.write_text(
+            "# padding\n" * (1024 * 1024 // 10) + "Node(package='p', executable='e', name='n')\n",
+            encoding="utf-8",
+        )
+        result = scan_drivers(self.root)
+        self.assertEqual(result["drivers"], [])
+        self.assertTrue(any("exceeds 1MB" in warning for warning in result["warnings"]))
+
+    def test_xxe_entities_degrade_to_warning(self) -> None:
+        launch = Path(self.root) / "xxe.launch.xml"
+        launch.write_text(
+            """<?xml version="1.0"?>
+<!DOCTYPE launch [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+<launch><node pkg="p" exec="e" name="&xxe;"/></launch>
+""",
+            encoding="utf-8",
+        )
+        result = scan_drivers(self.root)
+        self.assertTrue(any("invalid XML" in warning for warning in result["warnings"]))
+        self.assertEqual(result["drivers"], [])
+
+    def test_unmatched_xml_node_uses_zero_source_line_with_warning(self) -> None:
+        launch = Path(self.root) / "virtual.launch.xml"
+        launch.write_text(
+            "<launch>\n</launch>\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(
+            ds.ET, "fromstring", return_value=mock.Mock(iter=lambda tag: [mock.Mock(attrib={"pkg": "p", "exec": "e", "name": "n"})])
+        ):
+            result = scan_drivers(self.root)
+        self.assertEqual(len(result["drivers"]), 1)
+        self.assertEqual(result["drivers"][0]["sourceLine"], 0)
+        self.assertTrue(any("sourceLine is 0" in warning for warning in result["warnings"]))
 
 
 if __name__ == "__main__":

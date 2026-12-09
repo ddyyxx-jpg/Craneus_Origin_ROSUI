@@ -1,10 +1,10 @@
 # M6 Phase 3 验收报告（AC-5/6/7 + protocol 3）
 
-> 结论：**可发布**，无 P0/P1。Phase 3 已实施并通过最终门禁 `p3-gate3`；静态终审 `p3-review2` 判定无 P0/P1。Phase 3 PR 尚未创建，将合成单个 PR 交用户审，不 merge；最终 head 以 PR `headRefOid` 为准，不预先写死 hash。
+> 结论：**可发布**，无 P0/P1。Phase 3 已实施并通过最终门禁 `p3-gate5`；静态终审 `p3-review2` 判定无 P0/P1。Phase 3 PR #10 已创建（初始 head b40e748，OPEN，MERGEABLE；review 修复后的最终 head 以 PR headRefOid 为准），交用户审，不 merge。
 
 ## 1. 基线与冻结边界
 
-- 基线：PR #9 已合并，mergeCommit `8b121479f066c0242b145b4766eb5c3052e9f162`，base `main`（`main@8b12147`）；分支 `feat/m6-phase3-nodes`；`p3-gate3` 全程 HEAD 钉住 `8b12147`。
+- 基线：PR #9 已合并，mergeCommit `8b121479f066c0242b145b4766eb5c3052e9f162`，base `main`（`main@8b12147`）；分支 `feat/m6-phase3-nodes`；`p3-gate5` 全程 HEAD `b40e748`；`p3-gate3`（历史基线）全程 HEAD `8b12147`。
 - M1/protocol 1 与 M2/protocol 2 冻结不变；不新增 ErrorCode；GraphIR v1 与 `parseGraph().strict()` 不变；初始画布仍 5 节点 / 1 连线，`current-ir` 快照断言不放宽；不写 ROSWORK；不新增事件通道。
 
 ## 2. 范围与非范围
@@ -29,23 +29,25 @@
 - `topics/scan` 的 `source`：`ros2-cli`（CLI 解析成功）/ `unavailable`（静态信息不全且 CLI 失败，warnings 含截断 raw output）/ `fixture`（仅前端 mock，非后端产出）；QoS 值小写（reliable/best_effort、volatile/transient_local、keep_last/keep_all）；no DDS 抓包。
 - 附录见 [`docs/M6-phase3-protocol3.md`](../M6-phase3-protocol3.md)，字段定义未改。
 
-## 5. 门禁表（`p3-gate3`，2026-12-08 22:53 CST）
+## 5. 门禁表（`p3-gate5`，2026-12-09 12:40 CST）
 
-12 项串行 exit 0，HEAD 全程钉住 `8b12147`。
+12 项串行 exit 0，HEAD 全程 `b40e748`。
 
 | 项 | 结果 |
 |---|---|
 | `corepack pnpm build` | 0（Vite 241 modules，1.16s） |
 | `corepack pnpm check` | 0（IR 5/5） |
-| vitest | 34 files / 189 tests |
-| Python agent / project / root | 83（skipped=1 opt-in ROS smoke）/ 23 / 106（skipped=1） |
-| `python3 -m py_compile` | 8 个新增/改动 py |
+| vitest | 34 files / 194 tests |
+| Python agent / project / root | 90 tests（89 passed + 1 skipped）/ 23 / 113（112 passed + 1 skipped） |
+| `python3 -m py_compile` | 8 个本次新增/改动 py |
 | `server.py --help` | 0 |
 | 默认全量 e2e | 79 tests → 77 passed + 2 skipped + 0 failed（2.2m） |
-| 分 spec | m6-nodes 5/5、lod 5/5、m4-runtime-binding 5/5、m4-param-browser 1/1 |
-| 隔离 perf | 2 passed（full 669.4ms / placeholder 299.4ms，dragAvg 0.0125/0.0125，200 节点 / 149 连线） |
+| 重点 spec | m6-nodes 5/5、lod.spec.ts 5/5（LOD 修复后）、m4-runtime-binding 5/5 |
+| 隔离 perf | 2 passed（full 666.8ms / placeholder 274.0ms，dragAvg 0.0125/0.015，200 节点 / 149 连线） |
 | `git diff --check` | 0 |
 | 端口/进程 | 5180/9090/8787 无监听、无残留进程 |
+
+历史基线（非当前权威）：`p3-gate3`（2026-12-08 22:53 CST，12 项串行 exit 0，HEAD 全程 `8b12147`）：build 0（Vite 241 modules，1.16s）、check 0（IR 5/5）、vitest 34 files / 189 tests、Python agent 82 passed + 1 skipped (83 total) / project 23 / root 105 passed + 1 skipped (106 total)、py_compile 7 个本次改动 py、e2e 77 passed + 2 skipped + 0 failed、perf full 669.4ms / placeholder 299.4ms（dragAvg 0.0125/0.0125）。
 
 ## 6. AC 逐条证据
 
@@ -70,4 +72,4 @@
 
 ## 9. 发布方式
 
-S1–S6 合成**单个 Phase 3 PR**，交用户审，**不 merge**；不写死尚未发生的 PR/head hash，最终 head 以 PR `headRefOid` 为准；未经当前对话明确授权不 push。
+S1–S6 合成**单个 Phase 3 PR #10（已创建，初始 head b40e748，OPEN，MERGEABLE）**，交用户审，**不 merge**；review 修复后的最终 head 以 PR headRefOid 为准；未经当前对话明确授权不 push。

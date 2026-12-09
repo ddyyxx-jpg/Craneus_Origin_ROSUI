@@ -125,7 +125,7 @@ function TopicDetail({ topic }: { topic: TopicInfo }): ReactElement {
 export function InspectorPane({ selected }: InspectorPaneProps): ReactElement {
   return (
     <aside className="inspector-pane" data-testid="inspector-pane">
-      <div className="inspector-pane-title">Inspector</div>
+      <div className="inspector-pane-title">Inspector · 只读详情</div>
       {selected === null ? (
         <div className="inspector-empty" data-testid="inspector-empty">
           点击节点查看详情

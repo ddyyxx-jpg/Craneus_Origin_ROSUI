@@ -13,10 +13,12 @@ interface CodeState {
   readonly text: string;
   readonly totalLines: number;
   readonly truncated: boolean;
+  readonly startLine: number;
+  readonly maxLines: number;
   readonly error: string;
 }
 
-const EMPTY_STATE: CodeState = { path: '', text: '', totalLines: 0, truncated: false, error: '' };
+const EMPTY_STATE: CodeState = { path: '', text: '', totalLines: 0, truncated: false, startLine: 1, maxLines: 400, error: '' };
 
 /** 只读代码 Tab：选择文件 → m3Client.readFile → 行号 + 文本；不内置编辑器。 */
 export function CodeView({ client, files, defaultPath }: CodeViewProps): ReactElement {
@@ -55,6 +57,8 @@ export function CodeView({ client, files, defaultPath }: CodeViewProps): ReactEl
           text: formatCodeLines(lines),
           totalLines,
           truncated,
+          startLine: lines[0]?.number ?? 1,
+          maxLines: lines.length,
           error: '',
         });
       })
@@ -95,7 +99,12 @@ export function CodeView({ client, files, defaultPath }: CodeViewProps): ReactEl
       ) : null}
       {state.truncated ? (
         <div className="code-truncated" data-testid="code-truncated">
-          {truncationText({ totalLines: state.totalLines, truncated: true })}
+          {truncationText({
+            totalLines: state.totalLines,
+            truncated: true,
+            startLine: state.startLine,
+            maxLines: state.maxLines,
+          })}
         </div>
       ) : null}
       <pre className="code-content" data-testid="code-content" data-path={state.path}>

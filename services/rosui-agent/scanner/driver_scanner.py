@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import os
 import re
-import xml.etree.ElementTree as ET
 from typing import Any
+
+import defusedxml.ElementTree as ET
+from defusedxml.common import DefusedXmlException
 
 from ..security import canonical_path, relative_to, stable_id
 from .package_scanner import IGNORED_DIRS
 from .types import DriverInfo
 
 LAUNCH_SUFFIXES = (".launch.xml", ".launch.py")
+MAX_LAUNCH_BYTES = 1024 * 1024
 
 
 def scan_drivers(root: str) -> dict[str, Any]:
@@ -43,8 +46,14 @@ def scan_drivers(root: str) -> dict[str, Any]:
                     continue
                 try:
                     relative = relative_to(root, path)
+                    if os.stat(path).st_size > MAX_LAUNCH_BYTES:
+                        warnings.append(f"skipping {relative}: launch file exceeds 1MB limit")
+                        continue
                     with open(path, "r", encoding="utf-8") as handle:
-                        text = handle.read()
+                        text = handle.read(MAX_LAUNCH_BYTES + 1)
+                    if len(text.encode("utf-8")) > MAX_LAUNCH_BYTES:
+                        warnings.append(f"skipping {relative}: launch file exceeds 1MB limit")
+                        continue
                 except (OSError, UnicodeError, ValueError) as exc:
                     warnings.append(f"failed to read {relative}: {type(exc).__name__}")
                     continue
@@ -66,7 +75,7 @@ def _parse_xml(text: str, relative: str, warnings: list[str] | None = None) -> l
     local_name = os.path.basename(relative)
     try:
         tree = ET.fromstring(text)
-    except ET.ParseError:
+    except (ET.ParseError, DefusedXmlException):
         # A broken file still yields commented candidates via a text fallback.
         results.extend(_disabled_xml_blocks(lines, relative))
         warnings.append("invalid XML launch syntax")
@@ -75,15 +84,15 @@ def _parse_xml(text: str, relative: str, warnings: list[str] | None = None) -> l
     active: set[int] = set()
     for node in tree.iter("node"):
         attrs = {key.lower(): value for key, value in node.attrib.items()}
-        line = _find_line(lines, "node", attrs.get("name", ""), attrs.get("exec", ""), active)
         pkg = attrs.get("pkg", "")
         executable = attrs.get("exec", "")
         name = attrs.get("name", "") or executable
+        line = _find_line(lines, "node", name, pkg, executable, active)
         if not (pkg and executable):
             continue
         disabled, reason = _disabled_xml(line, lines)
         results.append(_make_driver(
-            relative, local_name, name, pkg, executable, line, disabled, reason
+            relative, local_name, name, pkg, executable, line, disabled, reason, warnings
         ))
 
     # Commented blocks are absent from ElementTree; recover each one from text.
@@ -214,7 +223,14 @@ def _make_driver(
     line: int,
     disabled: bool,
     reason: str | None,
+    warnings: list[str] | None = None,
 ) -> DriverInfo:
+    # DTO 的 sourceLine 是 1-based 行号。无匹配行时保持 0，不伪造第 1 行。
+    source_line = line if line >= 1 else 0
+    if source_line == 0 and warnings is not None:
+        warnings.append(
+            f"source line not found for {name} in {relative}; sourceLine is 0"
+        )
     return DriverInfo(
         id=name,
         name=name,
@@ -223,18 +239,33 @@ def _make_driver(
         launchFile=local_name,
         enabled=not disabled,
         sourcePath=relative,
-        sourceLine=max(1, line),
+        sourceLine=source_line,
         reason=reason if disabled and reason else None,
     )
 
 
 def _find_line(
-    lines: list[str], tag: str, name: str, executable: str, used: set[int]
+    lines: list[str],
+    tag: str,
+    name: str,
+    package: str,
+    executable: str,
+    used: set[int],
 ) -> int:
+    """Locate the exact node tag; return 0 when the source line is unknown."""
     for index, raw in enumerate(lines, 1):
         if index in used or f"<{tag}" not in raw.lower():
             continue
-        if (name and name in raw) or (executable and executable in raw):
+        tag_match = re.search(rf"<{tag}\b([^>]*)>", raw, re.IGNORECASE)
+        if not tag_match:
+            continue
+        attrs = _iter_xml_node_tags(tag_match.group(0))
+        attrs = attrs[0] if attrs else {}
+        if (
+            (name and attrs.get("name") == name)
+            or (package and attrs.get("pkg") == package)
+            or (executable and attrs.get("exec") == executable)
+        ):
             used.add(index)
             return index
-    return 1
+    return 0

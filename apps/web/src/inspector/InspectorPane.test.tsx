@@ -47,6 +47,8 @@ describe('InspectorPane', () => {
     const empty = renderToStaticMarkup(createElement(InspectorPane, { selected: null }));
     expect(empty).toContain('data-testid="inspector-pane"');
     expect(empty).toContain('data-testid="inspector-empty"');
+    expect(empty).toContain('只读详情');
+    expect(empty).not.toContain('查看与编辑');
     const html = renderToStaticMarkup(createElement(InspectorPane, { selected: { kind: 'driver', driver } }));
     for (const testId of [
       'inspector-driver-command',

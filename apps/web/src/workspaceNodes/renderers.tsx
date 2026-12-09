@@ -46,6 +46,18 @@ function paramGroups(sources: readonly ParamSourceRef[]): ParamGroupEntry[] {
   return roots;
 }
 
+/** 每次渲染优先取最新 snapshot；仅当快照来源为空才回退节点内 data.sources。 */
+export function resolveParamSources(
+  dataSources: readonly ParamSourceRef[],
+  snapshotSources: readonly ParamSourceRef[] | undefined,
+): ParamSourceRef[] {
+  const raw = snapshotSources?.length ? snapshotSources : dataSources;
+  // 旧 JSON 可能缺字段；过滤后再交给 paramGroups，避免 .split/.map 抛错。
+  return raw.filter(
+    (source) => source && typeof source.keyPath === 'string' && typeof source.valueType === 'string',
+  );
+}
+
 function formatValue(value: unknown): string {
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') return String(value);
   return JSON.stringify(value ?? null);
@@ -118,6 +130,8 @@ function NodeShell({
   kind: string;
   children: ReactElement;
 }): ReactElement {
+  const inputs = data.inputs ?? {};
+  const outputs = data.outputs ?? {};
   return (
     <div className="node-shell" data-testid="node" data-node-id={data.id} data-node-kind={kind}>
       <div className="title" data-testid="title">{data.label}</div>
@@ -129,7 +143,7 @@ function NodeShell({
           socketKey="out"
           nodeId={data.id}
           emit={emit}
-          payload={data.outputs.out?.socket}
+          payload={outputs.out?.socket}
           data-testid="output-socket"
         />
       </div>
@@ -137,10 +151,10 @@ function NodeShell({
         <RefSocket
           name="input-socket"
           side="input"
-          socketKey={Object.keys(data.inputs)[0] ?? ''}
+          socketKey={Object.keys(inputs)[0] ?? ''}
           nodeId={data.id}
           emit={emit}
-          payload={Object.values(data.inputs)[0]?.socket}
+          payload={Object.values(inputs)[0]?.socket}
           data-testid="input-socket"
         />
         <span className="input-title" data-testid="input-title">{kind}</span>
@@ -158,7 +172,7 @@ export function WorkspaceParamNodeComponent({
   emit: RenderEmit<ClassicScheme>;
 }): ReactElement {
   const snapshot = useWorkspaceData().snapshot;
-  const sources = data.sources.length > 0 ? data.sources : (snapshot?.paramSources ?? []);
+  const sources = resolveParamSources(data.sources, snapshot?.paramSources);
   return (
     <NodeShell data={data} emit={emit} kind="WorkspaceParam">
       <div className="param-tree" data-testid="param-tree" data-count={sources.length}>
@@ -234,8 +248,9 @@ export function WorkspaceDriverNodeComponent({
   data: WorkspaceDriverNode;
   emit: RenderEmit<ClassicScheme>;
 }): ReactElement {
-  const stored = useWorkspaceData().drivers.find((driver) => driver.id === data.driver.id);
-  const driver = stored ?? data.driver;
+  const stored = useWorkspaceData().drivers.find((driver) => driver.id === data.driver?.id);
+  const driver = stored ?? (data.driver?.name && data.driver?.packageName ? data.driver : undefined);
+  if (!driver) return <NodeShell data={data} emit={emit} kind="WorkspaceDriver"><div className="driver-card-empty" data-testid="driver-card-empty">暂无驱动详情</div></NodeShell>;
   return (
     <NodeShell data={data} emit={emit} kind="WorkspaceDriver">
       {driverCardMarkup(driver, (selected) => data.onStartDriver(selected))}
@@ -250,10 +265,11 @@ export function WorkspaceTopicNodeComponent({
   data: WorkspaceTopicNode;
   emit: RenderEmit<ClassicScheme>;
 }): ReactElement {
-  const stored = useWorkspaceData().topics.find((topic) => topic.name === data.topic.name);
+  const stored = useWorkspaceData().topics.find((topic) => topic.name === data.topic?.name);
+  const topic = stored ?? (data.topic?.name && Array.isArray(data.topic.publishers) && Array.isArray(data.topic.subscribers) && data.topic.qos ? data.topic : undefined);
   return (
     <NodeShell data={data} emit={emit} kind="WorkspaceTopic">
-      {topicCardMarkup(stored ?? data.topic)}
+      {topic ? topicCardMarkup(topic) : <div className="topic-card-empty" data-testid="topic-card-empty">暂无话题详情</div>}
     </NodeShell>
   );
 }

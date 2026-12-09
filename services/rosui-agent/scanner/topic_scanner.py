@@ -19,6 +19,8 @@ from .types import QoS, TopicEndpoint, TopicInfo
 
 LOGGER = logging.getLogger(__name__)
 _TIMEOUT_SECONDS = 5
+_MAX_TOPICS = 64
+_MAX_OUTPUT_BYTES = 1024 * 1024
 
 
 def parse_topic_list(text: str) -> dict[str, str]:
@@ -226,6 +228,28 @@ def scan_topics(
         "topics": [],
         "warnings": warnings,
     }
+    def capped_output(proc: subprocess.CompletedProcess[str]) -> str:
+        """Return CLI stdout capped to 1MB, warning on truncation."""
+        stdout = proc.stdout or ""
+        encoded = stdout.encode("utf-8", errors="replace")
+        if len(encoded) > _MAX_OUTPUT_BYTES:
+            warnings.append(
+                f"CLI stdout exceeds 1MB for {proc.args[-1]}; output truncated"
+            )
+            # Cut on a character boundary so decoding never raises.
+            return encoded[:_MAX_OUTPUT_BYTES].decode("utf-8", errors="ignore")
+        return stdout
+
+    def capped_stderr(proc: subprocess.CompletedProcess[str]) -> str:
+        stderr = proc.stderr or ""
+        encoded = stderr.encode("utf-8", errors="replace")
+        if len(encoded) > _MAX_OUTPUT_BYTES:
+            warnings.append(
+                f"CLI stderr exceeds 1MB for {proc.args[-1]}; output truncated"
+            )
+            return encoded[:_MAX_OUTPUT_BYTES].decode("utf-8", errors="ignore")
+        return stderr
+
     ros2 = shutil.which("ros2")
     if not ros2:
         warnings.append("ros2 not found on PATH; topic data unavailable")
@@ -240,8 +264,22 @@ def scan_topics(
         )
         if listing.returncode != 0:
             raise RuntimeError(f"ros2 topic list exited {listing.returncode}")
-        parsed_list = parse_topic_list(listing.stdout)
+        listing_stdout = capped_output(listing)
+        if len(listing_stdout.encode("utf-8")) > _MAX_OUTPUT_BYTES:
+            warnings.append("topic list output truncated at 1MB; topics may be incomplete")
+        parsed_list = parse_topic_list(listing_stdout)
         names = parsed_list["topics"]
+        if len(names) > _MAX_TOPICS:
+            warnings.append(
+                f"topic list has {len(names)} topics; capped at {_MAX_TOPICS}"
+            )
+            names = dict(list(names.items())[:_MAX_TOPICS])
+            parsed_list["topics"] = names
+            parsed_list["topicInfo"] = {
+                key: value
+                for key, value in parsed_list["topicInfo"].items()
+                if key in names
+            }
     except (OSError, subprocess.SubprocessError, RuntimeError, UnicodeError) as exc:
         warnings.append(f"ros2 topic list failed: {type(exc).__name__}")
         raw = locals().get("listing")
@@ -251,6 +289,11 @@ def scan_topics(
 
     result["source"] = "ros2-cli"
     requested = list(topics) if topics else list(names)
+    if len(requested) > _MAX_TOPICS:
+        warnings.append(
+            f"requested {len(requested)} topics; capped at {_MAX_TOPICS}"
+        )
+        requested = requested[:_MAX_TOPICS]
     resolved: list[str] = []
     for name in requested:
         if name not in names:
@@ -267,12 +310,15 @@ def scan_topics(
                 check=False,
             )
             if proc.returncode != 0:
-                raise RuntimeError(f"ros2 topic info exited {proc.returncode}")
+                stderr = capped_stderr(proc)[:500]
+                detail = f": {stderr}" if stderr else ""
+                raise RuntimeError(f"ros2 topic info exited {proc.returncode}{detail}")
             info = dict(parsed_list["topicInfo"].get(name, {}))
-            info.update(parse_topic_info_text(proc.stdout))
+            info.update(parse_topic_info_text(capped_output(proc)))
         except (OSError, subprocess.SubprocessError, RuntimeError, UnicodeError) as exc:
             warnings.append(f"ros2 topic info failed for {name}: {type(exc).__name__}")
-            info = {}
+            # 失败时不产出空 QoS 的伪 topic。
+            continue
         topic_warnings: list[str] = []
         pub_qos = info.get("publisherQos") or info.get("publishersQos") or []
         sub_qos = info.get("subscriberQos") or info.get("subscribersQos") or []

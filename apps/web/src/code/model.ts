@@ -17,9 +17,19 @@ export function formatCodeLines(lines: readonly CodeLine[]): string {
   return lines.map((line) => `${String(line.number).padStart(lineNumberWidth(lines.length), '0')} ${line.text}`).join('\n');
 }
 
-/** 截断提示：readFile 只在窗口之后仍有剩余行时返回 truncated=true。 */
-export function truncationText(data: Pick<CodeFileReadData, 'totalLines' | 'truncated'>): string {
-  return data.truncated ? `… 仅显示前 ${Math.min(data.totalLines, 400)} 行，文件共 ${data.totalLines} 行` : '';
+/**
+ * 截断提示：readFile 只在窗口之后仍有剩余行时返回 truncated=true。
+ * 展示区间按实际读取窗口 [startLine, startLine + maxLines - 1] 计算，不再硬编码 400。
+ */
+export function truncationText(
+  data: Pick<CodeFileReadData, 'totalLines' | 'truncated'> & { startLine?: number; maxLines?: number },
+): string {
+  if (!data.truncated) return '';
+  const startLine = data.startLine ?? 1;
+  const maxLines = data.maxLines ?? 400;
+  const shown = Math.max(0, Math.min(data.totalLines - startLine + 1, maxLines));
+  const range = startLine > 1 ? `第 ${startLine}–${startLine + shown - 1} 行` : `前 ${shown} 行`;
+  return `… 仅显示${range}，文件共 ${data.totalLines} 行`;
 }
 
 /** 选中路径缺省时回退到 files[0]，找不到则空串。 */

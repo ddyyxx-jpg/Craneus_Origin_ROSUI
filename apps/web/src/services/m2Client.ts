@@ -96,6 +96,28 @@ export interface ListProcessesData extends M2ProtocolData {
   processes: ProcessInfo[];
 }
 
+export interface ExecutionLogRequest {
+  processId: string;
+  after?: number;
+}
+
+export interface ExecutionLogLine {
+  seq: number;
+  stream: string;
+  text: string;
+  at: string;
+}
+
+export interface ExecutionLogsData {
+  protocol: 4;
+  processId: string;
+  lines: ExecutionLogLine[];
+  nextSeq: number;
+  running: boolean;
+  exitCode: number | null;
+  truncated: boolean;
+}
+
 export interface M2Client {
   previewParamWrite(req: PreviewParamWriteRequest): Promise<ApiEnvelope<PreviewParamWriteData>>;
   writeParam(req: WriteParamRequest): Promise<ApiEnvelope<WriteParamData>>;
@@ -103,6 +125,7 @@ export interface M2Client {
   startExecution(req: StartExecutionRequest): Promise<ApiEnvelope<StartExecutionData>>;
   stopExecution(req: StopExecutionRequest): Promise<ApiEnvelope<StopExecutionData>>;
   listProcesses(): Promise<ApiEnvelope<ListProcessesData>>;
+  executionLogs(req: ExecutionLogRequest): Promise<ApiEnvelope<ExecutionLogsData>>;
 }
 
 export function createM2Client(transport: AgentTransport): M2Client {
@@ -116,5 +139,7 @@ export function createM2Client(transport: AgentTransport): M2Client {
     stopExecution: (req) =>
       transport.request<StopExecutionData>('POST', '/api/execution/stop', req),
     listProcesses: () => transport.request<ListProcessesData>('GET', '/api/execution/processes'),
+    executionLogs: (req) =>
+      transport.request<ExecutionLogsData>('POST', '/api/execution/logs', req),
   };
 }

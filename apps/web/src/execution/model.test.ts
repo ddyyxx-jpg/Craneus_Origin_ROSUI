@@ -47,11 +47,11 @@ function startedData(overrides: Partial<Extract<StartExecutionData, { dryRun: fa
 }
 
 describe('execution model', () => {
-  it('exposes exactly four templates and two visualizers', () => {
+  it('exposes exactly four templates and three visualizers', () => {
     expect(RUN_TEMPLATES.map((item) => item.id)).toEqual(['build', 'launch', 'node', 'visualizer']);
-    expect(RUN_VISUALIZERS.map((item) => item.id)).toEqual(['rviz', 'gazebo']);
+    expect(RUN_VISUALIZERS.map((item) => item.id)).toEqual(['rviz', 'gazebo', 'none']);
     expect(RUN_TEMPLATES).toHaveLength(4);
-    expect(RUN_VISUALIZERS).toHaveLength(2);
+    expect(RUN_VISUALIZERS).toHaveLength(3);
   });
 
   it('defaults to dryRun=true and the build template', () => {

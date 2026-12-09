@@ -12,8 +12,10 @@ import os
 import signal
 import subprocess
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from threading import Lock, Thread
 from typing import Any, Callable, Optional
 
 from ..security import AgentError, canonical_path
@@ -38,6 +40,11 @@ CHILD_ENV_ALLOWLIST = (
 CHILD_ENV_PREFIXES = ("ROS_", "AMENT_", "COLCON_", "RMW_", "GAZEBO_")
 CHILD_ENV_DENYLIST = ("LD_PRELOAD", "PYTHONPATH", "PYTHONHOME")
 DEFAULT_MAX_RUNNING = 8
+LOG_BUFFER_LIMIT = 2000
+MAX_LOG_LINE_BYTES = 8192
+LOG_READ_CHUNK_BYTES = 8192
+MAX_REGISTRY_RECORDS = 128
+_LOG_TRUNCATION_MARKER = "...[truncated]"
 
 
 def _child_environment(plan_env: dict[str, str]) -> dict[str, str]:
@@ -78,6 +85,18 @@ def _started_at() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _truncate_log_line(text: str) -> tuple[str, bool]:
+    """Cap one log line at MAX_LOG_LINE_BYTES (UTF-8), marking truncation."""
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) <= MAX_LOG_LINE_BYTES:
+        return text, False
+    marker = _LOG_TRUNCATION_MARKER.encode("utf-8")
+    keep = max(0, MAX_LOG_LINE_BYTES - len(marker))
+    # Decode with errors="ignore" so a multibyte character is never cut in half.
+    trimmed = encoded[:keep].decode("utf-8", errors="ignore")
+    return trimmed + _LOG_TRUNCATION_MARKER, True
+
+
 @dataclass
 class ProcessRecord:
     processId: str
@@ -88,7 +107,35 @@ class ProcessRecord:
     starttime: Optional[int]
     startedAt: str
     popen: subprocess.Popen[bytes]
+    logs: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=LOG_BUFFER_LIMIT))
+    nextSeq: int = 1
+    truncated: bool = False
     exitCode: Optional[int] = None
+    _lock: Lock = field(default_factory=Lock, repr=False)
+
+    def append_log(self, stream: str, text: str, at: str, *, truncated: bool = False) -> None:
+        text, line_truncated = _truncate_log_line(text)
+        with self._lock:
+            if len(self.logs) == self.logs.maxlen or line_truncated or truncated:
+                self.truncated = True
+            self.logs.append({"seq": self.nextSeq, "stream": stream, "text": text, "at": at})
+            self.nextSeq += 1
+
+    def log_snapshot(self, after: int) -> dict[str, Any]:
+        with self._lock:
+            lines = [line for line in self.logs if line["seq"] > after]
+            next_seq = self.nextSeq
+            truncated = self.truncated
+        code = self.popen.poll()
+        if code is not None:
+            self.exitCode = code
+        return {
+            "lines": lines,
+            "nextSeq": next_seq,
+            "running": code is None,
+            "exitCode": code,
+            "truncated": truncated,
+        }
 
     def to_dto(self) -> dict[str, Any]:
         code = self.popen.poll()
@@ -115,11 +162,27 @@ class ProcessRegistry:
         popen_factory: Optional[PopenFactory] = None,
         now: Optional[Callable[[], str]] = None,
         max_running: int = DEFAULT_MAX_RUNNING,
+        max_records: int = MAX_REGISTRY_RECORDS,
     ) -> None:
         self._processes: dict[str, ProcessRecord] = {}
         self._popen_factory: PopenFactory = popen_factory or subprocess.Popen
         self._now = now or _started_at
         self._max_running = max_running
+        self._max_records = max_records
+
+    def _evict_finished(self) -> None:
+        """Drop oldest exited records only; running records are never evicted."""
+        if self._max_records <= 0:
+            return
+        finished = [
+            (record.startedAt, process_id)
+            for process_id, record in self._processes.items()
+            if record.popen.poll() is not None
+        ]
+        finished.sort(key=lambda item: item[0])
+        excess = len(self._processes) - self._max_records
+        for _, process_id in finished[:max(0, excess)]:
+            self._processes.pop(process_id, None)
 
     def start(
         self,
@@ -157,6 +220,8 @@ class ProcessRegistry:
             env=child_env,
             close_fds=True,
             start_new_session=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
         )
         pid = int(popen.pid)
         record = ProcessRecord(
@@ -170,6 +235,13 @@ class ProcessRegistry:
             popen=popen,
         )
         self._processes[record.processId] = record
+        self._evict_finished()
+        Thread(
+            target=self._collect_logs,
+            args=(record,),
+            name=f"rosui-logs-{record.processId}",
+            daemon=True,
+        ).start()
         return {
             "processId": record.processId,
             "templateId": record.templateId,
@@ -178,6 +250,104 @@ class ProcessRegistry:
             "pid": record.pid,
             "startedAt": record.startedAt,
         }
+
+    def logs(self, process_id: Any, after: int = 0) -> dict[str, Any]:
+        """Return buffered log lines with seq greater than *after*."""
+        if not isinstance(process_id, str) or not process_id:
+            raise AgentError("BAD_REQUEST", "processId must be a non-empty string")
+        if isinstance(after, bool) or not isinstance(after, int) or after < 0:
+            raise AgentError("BAD_REQUEST", "after must be a non-negative integer")
+        record = self._processes.get(process_id)
+        if record is None:
+            raise AgentError("NOT_FOUND", "processId was not found")
+        return record.log_snapshot(after)
+
+    def _collect_logs(self, record: ProcessRecord) -> None:
+        """Drain the child's merged stdout/stderr into its ring buffer."""
+        stream = getattr(record.popen, "stdout", None)
+        if stream is None:
+            return
+        # ``BufferedReader.read(size)`` waits for a full chunk or EOF; a live
+        # child would therefore have no visible logs. ``read1`` returns as soon
+        # as any buffered bytes are available; use ``os.read`` on a raw stream
+        # before falling back to ``read`` for stream-like fakes.
+        read_chunk = getattr(stream, "read1", None)
+        if read_chunk is None:
+            file_descriptor = getattr(stream, "fileno", None)
+            if callable(file_descriptor):
+                try:
+                    fd = file_descriptor()
+                    os.read(fd, 0)
+                    read_chunk = lambda size: os.read(fd, size)
+                except (AttributeError, OSError, TypeError, ValueError):
+                    read_chunk = getattr(stream, "read", None)
+            else:
+                read_chunk = getattr(stream, "read", None)
+        if read_chunk is None:
+            return
+        try:
+            # Read at most one chunk at a time and split lines here so a single
+            # unterminated huge line never accumulates more than one chunk.
+            cutoff = MAX_LOG_LINE_BYTES - len(_LOG_TRUNCATION_MARKER.encode("utf-8"))
+            partial = bytearray()
+            line_too_long = False
+            while True:
+                chunk = read_chunk(LOG_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                if isinstance(chunk, str):
+                    chunk = chunk.encode("utf-8", errors="replace")
+                start = 0
+                while start < len(chunk):
+                    newline = chunk.find(b"\n", start)
+                    end = len(chunk) if newline < 0 else newline
+                    piece = chunk[start:end]
+                    if piece:
+                        if line_too_long:
+                            # Discard the rest of an already truncated line.
+                            pass
+                        elif len(partial) + len(piece) > MAX_LOG_LINE_BYTES:
+                            room = max(0, cutoff - len(partial))
+                            partial.extend(piece[:room])
+                            del partial[cutoff:]
+                            line_too_long = True
+                        else:
+                            partial.extend(piece)
+                    if newline < 0:
+                        break
+                    if line_too_long:
+                        text = (
+                            bytes(partial).decode("utf-8", errors="ignore") + _LOG_TRUNCATION_MARKER
+                        )
+                        record.append_log("stdout", text, self._now(), truncated=True)
+                    else:
+                        text = bytes(partial).decode("utf-8", errors="replace")
+                        record.append_log("stdout", text.rstrip("\r"), self._now())
+                    partial.clear()
+                    line_too_long = False
+                    start = newline + 1
+            if partial or line_too_long:
+                if line_too_long:
+                    text = bytes(partial).decode("utf-8", errors="ignore") + _LOG_TRUNCATION_MARKER
+                    record.append_log("stdout", text, self._now(), truncated=True)
+                else:
+                    text = bytes(partial).decode("utf-8", errors="replace")
+                    record.append_log("stdout", text.rstrip("\r"), self._now())
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        code = record.popen.poll()
+        if code is None:
+            try:
+                code = record.popen.wait()
+            except (OSError, ValueError):
+                code = None
+        if code is not None:
+            record.exitCode = code
 
     def stop(self, process_id: Any) -> dict[str, Any]:
         if not isinstance(process_id, str) or not process_id:

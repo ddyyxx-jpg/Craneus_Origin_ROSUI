@@ -58,6 +58,58 @@ describe('mockTransport M2 routes', () => {
     if (!badPath.ok) expect(badPath.error.code).toBe('BAD_REQUEST');
   });
 
+  it('returns protocol 4 execution logs with incremental seq and after filtering', async () => {
+    const m2 = createM2Client(createMockAgentTransport());
+    const start = await m2.startExecution({
+      workspaceRoot: MOCK_ROOTS[0]!.path,
+      templateId: 'build',
+      dryRun: false,
+      allowExecute: true,
+    });
+    if (!start.ok || start.data.dryRun) throw new Error('missing started process');
+    const processId = start.data.processId;
+
+    const initial = await m2.executionLogs({ processId, after: 0 });
+    expect(initial.ok && initial.data.protocol).toBe(4);
+    if (!initial.ok) throw new Error(initial.error.message);
+    expect(initial.data.lines.map((line) => line.seq)).toEqual([1]);
+    expect(initial.data.lines.every((line) => line.stream === 'stdout')).toBe(true);
+    expect(initial.data.nextSeq).toBe(2);
+    expect(initial.data.running).toBe(true);
+    expect(initial.data.exitCode).toBeNull();
+
+    const filtered = await m2.executionLogs({ processId, after: 1 });
+    expect(filtered.ok && filtered.data.lines).toEqual([]);
+    expect(filtered.ok && filtered.data.nextSeq).toBe(2);
+
+    const badAfter = await m2.executionLogs({ processId, after: -1 });
+    expect(badAfter.ok).toBe(false);
+    if (!badAfter.ok) expect(badAfter.error.code).toBe('BAD_REQUEST');
+    const missing = await m2.executionLogs({ processId: 'missing' });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.error.code).toBe('NOT_FOUND');
+  });
+
+  it('previews all three visualizer states rviz/gazebo/none', async () => {
+    const m2 = createM2Client(createMockAgentTransport());
+    const expected: Record<'rviz' | 'gazebo' | 'none', string[]> = {
+      rviz: ['rviz2'],
+      gazebo: ['gazebo'],
+      none: [],
+    };
+    for (const visualizer of ['rviz', 'gazebo', 'none'] as const) {
+      const plan = await m2.planExecution({
+        workspaceRoot: MOCK_ROOTS[0]!.path,
+        templateId: 'visualizer',
+        visualizer,
+      });
+      expect(plan.ok && plan.data.argv).toEqual(expected[visualizer]);
+      if (visualizer === 'none') {
+        expect(plan.ok && plan.data.warnings.join(' ')).toContain('none');
+      }
+    }
+  });
+
   it('returns protocol 2 envelopes for preview, write, plan, start, stop and processes', async () => {
     const transport = createMockAgentTransport();
     const agent = createAgentClient(transport);
@@ -196,7 +248,9 @@ describe('mockTransport M2 routes', () => {
     expect(stop.ok && stop.data.stopped).toBe(true);
 
     const stopped = await m2.listProcesses();
-    expect(stopped.ok && stopped.data.processes[0]?.running).toBe(false);
+    expect(
+      stopped.ok && stopped.data.processes.find((item) => item.processId === processId)?.running,
+    ).toBe(false);
 
     const repeatStop = await m2.stopExecution({ processId });
     expect(repeatStop.ok && repeatStop.data.stopped).toBe(false);
@@ -301,5 +355,25 @@ describe('mockTransport M2 routes', () => {
     expect(bridge.__rosuiM2NextError).toBeUndefined();
     const second = await m2.listProcesses();
     expect(second.ok).toBe(true);
+  });
+
+  it('applies a one-shot truncated flag from window.__rosuiM2NextTruncated on logs', async () => {
+    const m2 = createM2Client(createMockAgentTransport());
+    const start = await m2.startExecution({
+      workspaceRoot: MOCK_ROOTS[0]!.path,
+      templateId: 'build',
+      dryRun: false,
+      allowExecute: true,
+    });
+    if (!start.ok || start.data.dryRun) throw new Error('missing started process');
+    const bridge = globalThis as unknown as { __rosuiM2NextTruncated?: boolean };
+
+    bridge.__rosuiM2NextTruncated = true;
+    const first = await m2.executionLogs({ processId: start.data.processId, after: 0 });
+    expect(first.ok && first.data.truncated).toBe(true);
+    expect(bridge.__rosuiM2NextTruncated).toBeUndefined();
+
+    const second = await m2.executionLogs({ processId: start.data.processId, after: 0 });
+    expect(second.ok && second.data.truncated).toBe(false);
   });
 });

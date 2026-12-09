@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -73,7 +76,35 @@ class V3RouteTest(unittest.TestCase):
         self.assertTrue(response["ok"])
         self.assertEqual(response["data"]["protocol"], 3)
         self.assertEqual(response["data"]["source"], "ros2-cli")
-        scan.assert_called_once_with(self.root, ["/t"])
+        scan.assert_called_once_with(self.root, ["/t"], budget_seconds=None)
+
+        self.options["scanBudgetSeconds"] = 0.25
+        with mock.patch.object(v3_routes, "scan_topics", return_value=fake) as scan:
+            self._v3("topics/scan", {"root": self.root})
+        scan.assert_called_once_with(self.root, None, budget_seconds=0.25)
+
+    def test_scan_budget_seconds_clamp_and_default(self) -> None:
+        fake = {"source": "ros2-cli", "topics": [], "warnings": []}
+        cases = {
+            "abc": 10.0,
+            -1: 10.0,
+            0: 10.0,
+            True: 10.0,
+            float("inf"): 10.0,
+            9999: 300.0,
+            2.5: 2.5,
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.options["scanBudgetSeconds"] = value
+                with mock.patch.object(v3_routes, "scan_topics", return_value=fake) as scan:
+                    response = self._v3("topics/scan", {"root": self.root})
+                self.assertTrue(response["ok"])
+                scan.assert_called_once_with(self.root, None, budget_seconds=expected)
+        self.options.pop("scanBudgetSeconds")
+        with mock.patch.object(v3_routes, "scan_topics", return_value=fake) as scan:
+            self._v3("topics/scan", {"root": self.root})
+        scan.assert_called_once_with(self.root, None, budget_seconds=None)
 
     def test_file_read_lines_truncation_and_bounds(self) -> None:
         target = Path(self.root) / "code.txt"
@@ -117,7 +148,7 @@ class V3RouteTest(unittest.TestCase):
         link = Path(self.root) / "link.txt"
         try:
             link.symlink_to(outside)
-            # 软链 canonicalize 到越界目标后在 allowedRoots 检查阶段拒绝。
+            # 软链 canonicalize 到越界目标后，在 allowedRoots 检查阶段拒绝。
             self.assertEqual(
                 self._v3("file/read", {"path": str(link)})["error"]["code"],
                 "ROOT_NOT_ALLOWED",
@@ -144,15 +175,11 @@ class V3RouteTest(unittest.TestCase):
             self._v3("file/read", {"path": self.root})["error"]["code"],
             "NOT_FOUND",
         )
-        device = Path(self.root) / "device"
-        try:
-            device.symlink_to("/dev/null")
-        except (OSError, NotImplementedError):  # pragma: no cover - exotic FS
-            pass
-        else:
+        # /dev/null is a device file inside an allowed root, not a symlink.
+        if os.path.exists("/dev/null"):
             options = {"allowedRoots": [self.root, "/dev"]}
             response = v3_routes.handle_v3_request(
-                "POST", "/api/v3/file/read", {"path": str(device)}, options=options
+                "POST", "/api/v3/file/read", {"path": "/dev/null"}, options=options
             )
             self.assertEqual(response["error"]["code"], "NOT_FOUND")
         first = Path(self.root) / "loop-a"
@@ -166,6 +193,56 @@ class V3RouteTest(unittest.TestCase):
             self._v3("file/read", {"path": str(first)})["error"]["code"],
             "PATH_ESCAPE",
         )
+
+    def test_file_read_in_root_symlink_is_path_escape(self) -> None:
+        target = Path(self.root) / "target.txt"
+        target.write_text("hello\n", encoding="utf-8")
+        link = Path(self.root) / "in-root-link.txt"
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError):  # pragma: no cover - exotic FS
+            self.skipTest("symlinks not supported")
+        self.assertEqual(
+            self._v3("file/read", {"path": str(link)})["error"]["code"],
+            "PATH_ESCAPE",
+        )
+        self.assertEqual(
+            self._v3("file/read", {"path": str(target)})["data"]["lines"],
+            [{"number": 1, "text": "hello"}],
+        )
+
+    def test_file_read_fifo_fails_fast_without_blocking(self) -> None:
+        fifo = Path(self.root) / "pipe.fifo"
+        try:
+            os.mkfifo(fifo)
+        except (OSError, NotImplementedError):  # pragma: no cover - exotic FS
+            self.skipTest("mkfifo not supported")
+        done: list[dict[str, object]] = []
+
+        def call() -> None:
+            done.append(self._v3("file/read", {"path": str(fifo)}))
+
+        thread = threading.Thread(target=call, daemon=True)
+        started = time.monotonic()
+        thread.start()
+        thread.join(timeout=1.0)
+        elapsed = time.monotonic() - started
+        self.assertFalse(thread.is_alive(), "FIFO read blocked instead of failing fast")
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(done[0]["error"]["code"], "NOT_FOUND")
+
+    def test_lstat_loop_error_still_reports_path_escape(self) -> None:
+        binary = Path(self.root) / "lstat-loop-target.txt"
+        binary.write_bytes(b"x")
+        with mock.patch.object(
+            v3_routes.os,
+            "lstat",
+            side_effect=OSError(errno.ELOOP, "too many levels of symbolic links"),
+        ):
+            self.assertEqual(
+                self._v3("file/read", {"path": str(binary)})["error"]["code"],
+                "PATH_ESCAPE",
+            )
 
     def test_dispatch_missing_token_and_protocol(self) -> None:
         (Path(self.root) / "demo.launch.xml").write_text(

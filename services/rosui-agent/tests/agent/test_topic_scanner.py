@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -120,7 +121,7 @@ class TopicScannerTest(unittest.TestCase):
         self.assertEqual(len(result["topics"]), 1)
         self.assertFalse(result["topics"][0]["compatible"])
         self.assertTrue(any("missing" in warning for warning in result["warnings"]))
-        self.assertTrue(all(value == 5 for value in timeout_seen))
+        self.assertTrue(all(value <= 5 for value in timeout_seen))
         self.assertEqual(calls[0][1:], ["topic", "list", "-t"])
 
     def test_scan_topics_does_not_write_files(self) -> None:
@@ -183,6 +184,66 @@ class TopicScannerTest(unittest.TestCase):
         ):
             stderr_capped = topic_scanner.scan_topics(self.root)
         self.assertTrue(any("stderr exceeds 1MB" in warning for warning in stderr_capped["warnings"]))
+
+    def test_scan_topics_default_budget_keeps_three_topic_output(self) -> None:
+        def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            stdout = LIST_TEXT if argv[-1] == "-t" else INFO_TEXT
+            return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+        with (
+            mock.patch.object(topic_scanner.shutil, "which", return_value="/usr/bin/ros2"),
+            mock.patch.object(topic_scanner.subprocess, "run", side_effect=fake_run),
+        ):
+            result = topic_scanner.scan_topics(self.root)
+        self.assertEqual(result["source"], "ros2-cli")
+        self.assertEqual([topic["name"] for topic in result["topics"]], list(topic_scanner.parse_topic_list(LIST_TEXT)["topics"]))
+        self.assertEqual(result["warnings"], [])
+
+    def test_scan_topics_budget_exhausted_returns_partial_results(self) -> None:
+        many = "\n".join(f"/t{i} [std_msgs/msg/Empty]" for i in range(64)) + "\n"
+        calls: list[list[str]] = []
+        clock = [0.0]
+
+        def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(argv)
+            clock[0] += 0.01
+            stdout = many if argv[-1] == "-t" else INFO_TEXT
+            return subprocess.CompletedProcess(argv, 0, stdout, "")
+
+        with (
+            mock.patch.object(topic_scanner.shutil, "which", return_value="/usr/bin/ros2"),
+            mock.patch.object(topic_scanner.subprocess, "run", side_effect=fake_run),
+        ):
+            result = topic_scanner.scan_topics(
+                self.root, budget_seconds=0.1, clock=lambda: clock[0]
+            )
+        self.assertTrue(any("scan budget exhausted after" in w for w in result["warnings"]))
+        self.assertLess(len(calls), 64)
+        self.assertEqual(len(result["topics"]), len(calls) - 1)
+
+    def test_scan_topics_slow_cli_is_bounded_by_budget(self) -> None:
+        many = "\n".join(f"/t{i} [std_msgs/msg/Empty]" for i in range(64)) + "\n"
+        seen_timeouts: list[float] = []
+        started = time.monotonic()
+
+        def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            seen_timeouts.append(kwargs["timeout"])  # type: ignore[index]
+            if argv[-1] == "-t":
+                return subprocess.CompletedProcess(argv, 0, many, "")
+            time.sleep(kwargs["timeout"])  # type: ignore[arg-type]
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])  # type: ignore[arg-type]
+
+        with (
+            mock.patch.object(topic_scanner.shutil, "which", return_value="/usr/bin/ros2"),
+            mock.patch.object(topic_scanner.subprocess, "run", side_effect=fake_run),
+        ):
+            result = topic_scanner.scan_topics(self.root, budget_seconds=0.2)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 1.0)
+        self.assertEqual(result["source"], "ros2-cli")
+        self.assertTrue(any("scan budget exhausted after" in w for w in result["warnings"]))
+        self.assertTrue(all(timeout <= 5 for timeout in seen_timeouts))
+        self.assertLess(len(seen_timeouts), 64)
 
 
 if __name__ == "__main__":

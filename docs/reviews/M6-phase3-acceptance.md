@@ -1,10 +1,10 @@
 # M6 Phase 3 验收报告（AC-5/6/7 + protocol 3）
 
-> 结论：**可发布**，无 P0/P1。Phase 3 已实施并通过最终门禁 `p3-gate5`；静态终审 `p3-review2` 判定无 P0/P1。Phase 3 PR #10 已创建（初始 head b40e748，OPEN，MERGEABLE；review 修复后的最终 head 以 PR headRefOid 为准），交用户审，不 merge。
+> 结论：**可发布**，无 P0/P1。Phase 3 已实施并通过最终门禁 `p3-gate5`；静态终审 `p3-review2` 判定无 P0/P1。**Phase 3 PR #10 已合并**（mergeCommit `fdc09f0ae584e4ee53032bf0a430c268899bb452`，短 `fdc09f0`；Phase 3 最终 head 钉于此提交）。
 
 ## 1. 基线与冻结边界
 
-- 基线：PR #9 已合并，mergeCommit `8b121479f066c0242b145b4766eb5c3052e9f162`，base `main`（`main@8b12147`）；分支 `feat/m6-phase3-nodes`；`p3-gate5` 全程 HEAD `b40e748`；`p3-gate3`（历史基线）全程 HEAD `8b12147`。
+- 基线：PR #9 已合并，mergeCommit `8b121479f066c0242b145b4766eb5c3052e9f162`，base `main`（`main@8b12147`）；分支 `feat/m6-phase3-nodes`；**PR #10 已合并，Phase 3 最终 head = mergeCommit `fdc09f0ae584e4ee53032bf0a430c268899bb452`（短 `fdc09f0`）**；`p3-gate5` 历史执行全程 HEAD `b40e748`；`p3-gate3`（历史基线）全程 HEAD `8b12147`。
 - M1/protocol 1 与 M2/protocol 2 冻结不变；不新增 ErrorCode；GraphIR v1 与 `parseGraph().strict()` 不变；初始画布仍 5 节点 / 1 连线，`current-ir` 快照断言不放宽；不写 ROSWORK；不新增事件通道。
 
 ## 2. 范围与非范围
@@ -25,13 +25,13 @@
 
 - 三条路由：`POST /api/v3/drivers/scan`、`POST /api/v3/topics/scan`、`POST /api/v3/file/read`；成功 `data.protocol=3`，失败 `{ ok:false, error }` 无 `data.protocol`；envelope `{ ok, data?, error? }` 不变。
 - token 由 dispatch 校验，v3 handler 不二次鉴权；error code 复用既有 9 个。
-- `file/read`：白名单 realpath、禁 symlink 逃逸、单文件 1MB 上限、UTF-8 解码、`maxLines` 缺省 400 / 上限 **2000**（超出 `BAD_REQUEST`），严格只读。
+- `file/read`：白名单 realpath；先 `lstat` 拒绝 root 内软链（`PATH_ESCAPE`），以 `O_NOFOLLOW|O_NONBLOCK` 打开，`fstat` 必须为 `S_ISREG`，FIFO/设备拒绝且不阻塞；按 1MB+1 字节读取并复核 1MB 上限，拒绝 NUL/非 UTF-8；`maxLines` 缺省 400，必须在 `1..2000`，超出返回 `BAD_REQUEST`（不钳制）；严格只读。
 - `topics/scan` 的 `source`：`ros2-cli`（CLI 解析成功）/ `unavailable`（静态信息不全且 CLI 失败，warnings 含截断 raw output）/ `fixture`（仅前端 mock，非后端产出）；QoS 值小写（reliable/best_effort、volatile/transient_local、keep_last/keep_all）；no DDS 抓包。
 - 附录见 [`docs/M6-phase3-protocol3.md`](../M6-phase3-protocol3.md)，字段定义未改。
 
 ## 5. 门禁表（`p3-gate5`，2026-12-09 12:40 CST）
 
-12 项串行 exit 0，HEAD 全程 `b40e748`。
+12 项串行 exit 0，历史执行 HEAD 全程 `b40e748`；Phase 3 最终 head 见 PR #10 合并提交 `fdc09f0`（§1）。
 
 | 项 | 结果 |
 |---|---|
@@ -39,7 +39,7 @@
 | `corepack pnpm check` | 0（IR 5/5） |
 | vitest | 34 files / 194 tests |
 | Python agent / project / root | 90 tests（89 passed + 1 skipped）/ 23 / 113（112 passed + 1 skipped） |
-| `python3 -m py_compile` | 8 个本次新增/改动 py |
+| `python3 -m py_compile` | 45 个 tracked py 全通过（本次改动 8 个） |
 | `server.py --help` | 0 |
 | 默认全量 e2e | 79 tests → 77 passed + 2 skipped + 0 failed（2.2m） |
 | 重点 spec | m6-nodes 5/5、lod.spec.ts 5/5（LOD 修复后）、m4-runtime-binding 5/5 |
@@ -61,7 +61,7 @@
 
 ## 7. 安全与隔离
 
-- 三条 v3 路由只读，`file/read` 白名单 + realpath + 1MB + UTF-8 + maxLines≤2000；不写 ROSWORK。
+- 三条 v3 路由只读，`file/read` 白名单 + realpath + 先 `lstat` 拒 root 内软链 + `O_NOFOLLOW|O_NONBLOCK` + `fstat` 限 `S_ISREG`（FIFO/设备不阻塞拒绝）+ 读后 1MB 复核 + UTF-8 + `maxLines` 超 `1..2000` 报 `BAD_REQUEST`；`topics/scan` 受总/每 topic 预算约束，耗尽回传已采集结果并 warning；不写 ROSWORK。
 - 驱动启动默认 dry-run，复用 M2 execution plan，不新开执行通道；token 不进前端 bundle。
 - e2e 默认 mock 或隔离 `ROS_DOMAIN_ID=42`；真 ROSWORK 扫描不进默认门禁；`5180/9090/8787` 无监听、无残留进程。
 
@@ -72,4 +72,4 @@
 
 ## 9. 发布方式
 
-S1–S6 合成**单个 Phase 3 PR #10（已创建，初始 head b40e748，OPEN，MERGEABLE）**，交用户审，**不 merge**；review 修复后的最终 head 以 PR headRefOid 为准；未经当前对话明确授权不 push。
+S1–S6 合成**单个 Phase 3 PR #10，已合并**；最终 head 为 mergeCommit `fdc09f0ae584e4ee53032bf0a430c268899bb452`（短 `fdc09f0`），初始 head `b40e748` 仅为历史记录；未经当前对话明确授权不 push。

@@ -153,6 +153,81 @@ test.describe('M6 Phase 3 views (AC-5/6/7, mock agent)', () => {
     await expect(page.getByTestId('topic-warning').last()).toContainText('QoS 不兼容');
   });
 
+  test('连续点击 +Topic 三次得到三个互不相同的 topic-node', async ({ page }) => {
+    await ready(page);
+    for (let index = 0; index < 3; index += 1) {
+      await page.getByTestId('add-workspace-topic').click();
+      await expect
+        .poll(() => page.getByTestId('topic-node').count(), { timeout: 10_000 })
+        .toBe(index + 1);
+    }
+    const names = await page.getByTestId('topic-node').evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute('data-name') ?? ''),
+    );
+    expect(names).toHaveLength(3);
+    expect(new Set(names).size).toBe(3);
+  });
+
+  test('畸形 .rosui.json 降级为空卡片且无 uncaught error', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await ready(page);
+    await page.getByTestId('add-workspace-driver').click();
+    await expect(page.getByTestId('driver-card').first()).toBeVisible();
+    await page.getByTestId('add-workspace-topic').click();
+    await expect(page.getByTestId('topic-node').first()).toBeVisible();
+
+    const malformed = JSON.stringify({
+      version: 1,
+      nodes: [
+        {
+          id: 'bad-driver',
+          type: 'WorkspaceDriver',
+          position: { x: 20, y: 20 },
+          params: {
+            driver: {
+              node: 'bad-driver',
+              param: 'driver',
+              valueType: 'string',
+              mode: 'static',
+              widget: 'json',
+              value: JSON.stringify({ kind: 'driver', driver: { id: 'd' } }),
+            },
+          },
+        },
+        {
+          id: 'bad-topic',
+          type: 'WorkspaceTopic',
+          position: { x: 300, y: 20 },
+          params: {
+            topic: {
+              node: 'bad-topic',
+              param: 'topic',
+              valueType: 'string',
+              mode: 'static',
+              widget: 'json',
+              value: JSON.stringify({ kind: 'topic', topic: { name: '/t' } }),
+            },
+          },
+        },
+      ],
+      edges: [],
+    });
+    await page.getByTestId('load-graph-input').setInputFiles({
+      name: 'malformed.rosui.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(malformed),
+    });
+    await expect(page.getByTestId('current-ir')).toContainText('bad-driver');
+    await expect(page.getByTestId('node').filter({ hasText: 'WorkspaceDriver' })).toHaveCount(1);
+    await expect(page.getByTestId('node').filter({ hasText: 'WorkspaceTopic' })).toHaveCount(1);
+    await expect(page.getByTestId('driver-card').first()).toBeVisible();
+    await expect(page.getByTestId('topic-node').first()).toBeVisible();
+    await expect(page.getByTestId('driver-name').first()).not.toBeEmpty();
+    await expect(page.getByTestId('topic-name').first()).not.toBeEmpty();
+    expect(errors).toEqual([]);
+  });
+
   test('Code Tab 只读展示行号与文本，来自 snapshot launch/param 文件', async ({ page }) => {
     await ready(page);
     await page.getByTestId('editor-tab-code').click();

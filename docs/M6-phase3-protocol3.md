@@ -54,15 +54,18 @@
 - 成功 `data`：`{ protocol: 3, root, source: 'ros2-cli'|'fixture'|'unavailable', topics: [ { name, messageType, publishers: [ { node, namespace, gid } ], subscribers: [ ... ], qos: { reliability, durability, history, depth }, compatible: boolean, warnings: [] } ], warnings: [] }`。
 - 语义：`publishers` / `subscribers` 的 `namespace` 为 ROS 命名空间，`gid` 为端点标识；`qos` 四元组取展示/协商用值，不新增 pub QoS 与 sub QoS 两套字段；pub/sub 不兼容时 `compatible=false` 且该 topic 的 `warnings` 必含具体 QoS 差异，页面只展示警告、不改写数据。
 - `source='ros2-cli'` 表示 CLI 输出解析成功；`source='unavailable'` 表示静态信息不全且 CLI 失败，此时 `topics` 可为空、`warnings` 包含被截断的 raw output（不新增事件通道）；`source='fixture'` 仅表示**前端 mock fixture**，不是后端 scanner 的产出；静态补全用 `ros2 topic info --verbose` / `ros2 node info`，不做 DDS 抓包。
+- 预算：CLI 扫描受总时间预算与每个 topic 的剩余预算约束；预算耗尽时返回已采集结果并在 `warnings` 写入 `scan budget exhausted after N topics`，不因大量 topic 串行等待放大耗时；正常扫描结果形态不变。
 - `qos` 四元组取值为**小写**：`reliability ∈ {reliable, best_effort}`、`durability ∈ {volatile, transient_local}`、`history ∈ {keep_last, keep_all}`，`depth` 为自然数；pub/sub 不兼容时以小写值做差异比较，页面只展示警告。
 - 只读：不订阅、不发布、不改 QoS；错误复用既有码。
 
 ### 3.3 POST /api/v3/file/read
 
-- 请求 body：`{ path, startLine?: number, maxLines?: number }`；`startLine` 缺省 `1`，`maxLines` 缺省 `400`、**上限 `2000`**（超限 → `BAD_REQUEST`）；`startLine > totalLines` 返回空 `lines` 且 `truncated=false`。
-- 实现限制：`file/read` 仅读白名单内 UTF-8 文本文件，单文件上限 **1MB**；非 UTF-8 或超过 1MB 按既有错误码拒绝，不返回部分内容；`maxLines` 钳制在 2000 以内。
+- 请求 body：`{ path, startLine?: number, maxLines?: number }`；`startLine` 缺省 `1`，`maxLines` 缺省 `400`；`startLine` 必须 `>= 1`，`maxLines` 必须在 `1..2000` 内，**超出该范围返回 `BAD_REQUEST`，不做钳制**；`startLine > totalLines` 返回空 `lines` 且 `truncated=false`。
+- 实现限制：`file/read` 仅读白名单内 UTF-8 文本文件，单文件上限 **1MB**；非 UTF-8 或超过 1MB 按既有错误码拒绝，不返回部分内容。
+- 加固读取顺序：先对调用方给出的 `path` 执行 `lstat`，只要它是软链（即使指向 root 内普通文件、即使 realpath 仍在白名单内）立即返回 `PATH_ESCAPE`；随后以 `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` 打开，`O_NONBLOCK` 避免 FIFO/设备节点阻塞；打开后以 `fstat` 判定必须为 `S_ISREG`，FIFO、目录、设备文件等一律拒绝且不阻塞。
+- 读后复核：按 **1MB + 1 字节**读取，长度超过 1MB 即按 `BAD_REQUEST` 拒绝；拒绝 NUL 字节（二进制），再以严格 UTF-8 解码，失败按 `BAD_REQUEST` 拒绝；按 `splitlines()` 统计行窗口（`startLine-1` 起取 `maxLines` 行），`truncated=true` 当且仅当窗口之后仍有剩余行。
 - 成功 `data`：`{ protocol: 3, path, relativePath, totalLines, lines: [ { number, text } ], truncated }`。
-- 语义：`relativePath` 为 root 相对 POSIX 路径；`number` 为 1-based 行号，`text` 不含行尾换行；`truncated=true` 当且仅当窗口之后仍有剩余行。
+- 语义：`relativePath` 为 root 相对 POSIX 路径；`number` 为 1-based 行号，`text` 不含行尾换行。
 - 严格只读：`path` realpath 必须在 file/read 白名单内（白名单为已授权 workspace root 的子集），拒绝 symlink 逃逸；不写 ROSWORK、不落盘；错误复用 `BAD_REQUEST | NOT_FOUND | ROOT_NOT_ALLOWED | PATH_ESCAPE`。
 
 ## 4. 冻结 mock fixture
@@ -104,7 +107,7 @@
 
 ## 6. 安全边界与 AC 映射
 
-- **只读与白名单**：三条 v3 路由全只读；`file/read` 仅读白名单 root 子集，realpath 后校验，禁 symlink 逃逸；不新增写路由；不写 `/home/ddyyxx/ROSWORK` 任何源文件 / build / install / log。
+- **只读与白名单**：三条 v3 路由全只读；`file/read` 仅读白名单 root 子集，realpath 后校验，先 `lstat` 拒绝 root 内软链，再 `O_NOFOLLOW|O_NONBLOCK` 打开、`fstat` 校验 `S_ISREG`，拒绝 FIFO/设备且不阻塞；不新增写路由；不写 `/home/ddyyxx/ROSWORK` 任何源文件 / build / install / log。
 - **默认 dry-run**：驱动启动按钮先走 M2 既有 execution plan（默认 dry-run），不因 M3 新开执行通道；生产写回/真执行仍需原有显式守卫，M3 不放宽。
 - **AC-5 参数树**：Inspector 中 `param-tree` 展开至少 3 层（workspace/package → node → parameter group → parameter；如 `nav_executor.MPC`），`param-tree-group` / `param-tree-row` / `param-tree-toggle` 可见；行内含名称/类型/值/默认/来源文件:行号/`launch_arg` 标记；展开复用 number/text/boolean/select/pose/json 控件；runtime 绑定走既有 `rosapi/set_param`，`launch_arg` 首版只读 + 建议 diff；初始 5 节点不变。
 - **AC-6 驱动**：4 个 fixture 驱动渲染为 `driver-card`；`pointcloud_to_laserscan` 为 `driver-disabled` 灰色态 + “在 launch 中启用”，不参与连接态；卡片 Inspector 显示 command/cwd/env/日志四个 tab；`driver-start` 默认 dry-run。

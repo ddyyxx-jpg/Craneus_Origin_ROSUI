@@ -11,7 +11,10 @@ import type {
 import type { M2Settings } from '../settings';
 
 export type RunTemplateId = 'build' | 'launch' | 'node' | 'visualizer';
-export type VisualizerId = 'rviz' | 'gazebo';
+export type VisualizerId = 'rviz' | 'gazebo' | 'none';
+
+/** 前端只保留并展示最近 500 行日志；后端环形缓冲仍为 2000 行。 */
+export const LOG_DISPLAY_LIMIT = 500;
 
 export const RUN_TEMPLATES: ReadonlyArray<{
   id: RunTemplateId;
@@ -29,6 +32,7 @@ export const RUN_VISUALIZERS: ReadonlyArray<{
 }> = [
   { id: 'rviz', label: 'rviz' },
   { id: 'gazebo', label: 'gazebo' },
+  { id: 'none', label: 'None' },
 ];
 
 export type RunPhase =
@@ -73,6 +77,13 @@ export interface RunProcessView {
   startedAt: string;
 }
 
+export interface ExecutionLogView {
+  seq: number;
+  stream: string;
+  text: string;
+  at: string;
+}
+
 export interface RunSnapshot {
   phase: RunPhase;
   form: RunFormValues;
@@ -80,6 +91,10 @@ export interface RunSnapshot {
   process: RunProcessView | null;
   processes: RunProcessView[];
   output: string;
+  logs: ExecutionLogView[];
+  logCursor: number;
+  logTruncated: boolean;
+  exitCode: number | null;
   error: string | null;
   errorCode: ErrorCode | null;
 }
@@ -91,6 +106,10 @@ export const INITIAL_RUN_SNAPSHOT: RunSnapshot = Object.freeze({
   process: null,
   processes: [],
   output: '',
+  logs: [],
+  logCursor: 0,
+  logTruncated: false,
+  exitCode: null,
   error: null,
   errorCode: null,
 });
@@ -193,6 +212,56 @@ export function processExited(
   };
 }
 
+/** 后端 nextSeq 是“下一条待分配序号”；最后已消费 seq 是 nextSeq - 1。 */
+export function nextLogCursor(currentCursor: number, nextSeq: number): number {
+  return Math.max(currentCursor, nextSeq - 1);
+}
+
+/** 追加日志并按 seq 去重：只接收 seq 大于当前最后 seq 的行，再统一截断到展示上限。 */
+export function appendLogs(previous: readonly ExecutionLogView[], added: readonly ExecutionLogView[]): ExecutionLogView[] {
+  const lastSeq = previous.reduce((max, line) => Math.max(max, line.seq), 0);
+  const result = [...previous];
+  for (const line of added) {
+    const currentLast = result.reduce((max, item) => Math.max(max, item.seq), lastSeq);
+    if (line.seq <= currentLast) continue;
+    result.push({ ...line });
+  }
+  return result.slice(-LOG_DISPLAY_LIMIT);
+}
+
+export interface LogScrollMetrics {
+  scrollHeight: number;
+  scrollTop: number;
+  clientHeight: number;
+}
+
+/** 距底部 threshold 内视为跟随模式；新日志到达时只有该模式才自动滚到底。 */
+export function shouldFollowLogs(
+  { scrollHeight, scrollTop, clientHeight }: LogScrollMetrics,
+  threshold = 40,
+): boolean {
+  return scrollHeight - scrollTop - clientHeight <= threshold;
+}
+
+/** 单个运行面板的日志轮询门：在途请求未 settle 前拒绝重复触发。 */
+export function createLogPollGate<T>() {
+  let busy = false;
+  return {
+    get busy(): boolean {
+      return busy;
+    },
+    async run(task: () => Promise<T>): Promise<T | null> {
+      if (busy) return null;
+      busy = true;
+      try {
+        return await task();
+      } finally {
+        busy = false;
+      }
+    },
+  };
+}
+
 export function appendOutput(previous: string, lines: string[]): string {
   const next = [...previous.split('\n').filter((line) => line.length > 0), ...lines];
   return next.slice(-200).join('\n');
@@ -215,4 +284,5 @@ export interface ExecutionClient {
   startExecution: M2Client['startExecution'];
   stopExecution: M2Client['stopExecution'];
   listProcesses: M2Client['listProcesses'];
+  executionLogs: M2Client['executionLogs'];
 }

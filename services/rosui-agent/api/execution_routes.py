@@ -5,6 +5,7 @@ Routes:
   POST /api/execution/start
   POST /api/execution/stop
   GET  /api/execution/processes
+  POST /api/execution/logs
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ EXECUTION_ROUTES = (
     "POST /api/execution/start",
     "POST /api/execution/stop",
     "GET /api/execution/processes",
+    "POST /api/execution/logs",
 )
 
 _PLAN_FIELDS = {
@@ -51,6 +53,8 @@ def handle_execution_request(
             return ok_envelope(_stop(_body_object(body), options))
         if route == "GET /api/execution/processes":
             return ok_envelope(_processes(options))
+        if route == "POST /api/execution/logs":
+            return ok_envelope(_logs(_body_object(body), options))
         raise AgentError("NOT_FOUND", "unknown execution route")
     except AgentError as exc:
         return exc.to_envelope()
@@ -103,6 +107,9 @@ def _start(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
     if dry_run:
         return plan
 
+    if not plan["argv"]:
+        raise AgentError("BAD_REQUEST", "template produced an empty argv; nothing to execute")
+
     if body.get("allowExecute") is not True:
         raise AgentError("WRITE_DISABLED", "execution is disabled until allowExecute is true")
 
@@ -126,3 +133,16 @@ def _stop(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
 def _processes(options: dict[str, Any]) -> dict[str, Any]:
     registry = options.get("processRegistry", default_registry)
     return {"protocol": 2, "processes": registry.list()}
+
+
+def _logs(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
+    if not body or set(body) - {"processId", "after"}:
+        raise AgentError("BAD_REQUEST", "logs expects {processId, after?}")
+    if "processId" not in body:
+        raise AgentError("BAD_REQUEST", "processId is required")
+    after = body.get("after", 0)
+    if isinstance(after, bool) or not isinstance(after, int) or after < 0:
+        raise AgentError("BAD_REQUEST", "after must be a non-negative integer")
+    registry = options.get("processRegistry", default_registry)
+    result = registry.logs(body["processId"], after)
+    return {"protocol": 4, "processId": body["processId"], **result}

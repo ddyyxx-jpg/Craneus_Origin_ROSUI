@@ -36,7 +36,11 @@ test('连上后控件显示 ROS 侧当前值', async ({ page }) => {
 });
 
 test('控件改值 → 节点侧真的变了', async ({ page }) => {
+  ros2('ros2 param set /rosui_demo gain 2.5');
   await connect(page);
+  // ros-status=connected 只表示 websocket 连上；绑定层随后才异步 getParam 拉初值。
+  // 若 fill 抢在 init 写值前，React 受控输入会被初值回滚，blur 提交的仍是旧值。
+  await expect(gainControl(page)).toHaveValue('2.5', { timeout: 15_000 });
   await gainControl(page).fill('3.5');
   await gainControl(page).blur();
   await expect

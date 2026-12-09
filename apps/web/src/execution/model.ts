@@ -13,6 +13,9 @@ import type { M2Settings } from '../settings';
 export type RunTemplateId = 'build' | 'launch' | 'node' | 'visualizer';
 export type VisualizerId = 'rviz' | 'gazebo' | 'none';
 
+/** 前端只保留并展示最近 500 行日志；后端环形缓冲仍为 2000 行。 */
+export const LOG_DISPLAY_LIMIT = 500;
+
 export const RUN_TEMPLATES: ReadonlyArray<{
   id: RunTemplateId;
   label: string;
@@ -210,6 +213,11 @@ export function processExited(
 /** 后端 nextSeq 是“下一条待分配序号”；最后已消费 seq 是 nextSeq - 1。 */
 export function nextLogCursor(currentCursor: number, nextSeq: number): number {
   return Math.max(currentCursor, nextSeq - 1);
+}
+
+/** 追加日志并统一截断到展示上限，组件与测试共享同一语义。 */
+export function appendLogs(previous: readonly ExecutionLogView[], added: readonly ExecutionLogView[]): ExecutionLogView[] {
+  return [...previous, ...added.map((line) => ({ ...line }))].slice(-LOG_DISPLAY_LIMIT);
 }
 
 /** 单个运行面板的日志轮询门：在途请求未 settle 前拒绝重复触发。 */

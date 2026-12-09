@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { ApiEnvelope } from '../services/agentClient';
 import type {
+  ExecutionLogsData,
   ListProcessesData,
   PlanExecutionData,
   ProcessInfo,
@@ -12,15 +13,22 @@ import type {
 import { DEFAULT_M2_SETTINGS, type M2Settings } from '../settings';
 import {
   appendOutput,
+  buildPlanRequest,
   createLogPollGate,
   INITIAL_RUN_SNAPSHOT,
+  LOG_DISPLAY_LIMIT,
   nextLogCursor,
   processExited,
   RUN_TEMPLATES,
   RUN_VISUALIZERS,
   startedView,
 } from './model';
-import { RunPanel, stopFailureState } from './RunPanel';
+import {
+  makeApplyLogs,
+  RunPanel,
+  stopFailureState,
+  type LogInput,
+} from './RunPanel';
 
 const root = '/home/ddyyxx/ros2_ws';
 const liveSettings: M2Settings = { ...DEFAULT_M2_SETTINGS, executionDryRun: false };
@@ -58,7 +66,7 @@ function client(overrides: Partial<Parameters<typeof RunPanel>[0]['client']> = {
       running: true,
       exitCode: null,
       truncated: false,
-    } } as ApiEnvelope<import('../services/m2Client').ExecutionLogsData>),
+    } } as ApiEnvelope<ExecutionLogsData>),
     ...overrides,
   };
 }
@@ -67,6 +75,56 @@ function markup(settings: M2Settings = DEFAULT_M2_SETTINGS, overrides: Partial<P
   return renderToStaticMarkup(
     createElement(RunPanel, { root, settings, client: client(overrides) }),
   );
+}
+
+function logsEnvelope(
+  processId: string,
+  lines: ExecutionLogsData['lines'],
+  overrides: Partial<Omit<ExecutionLogsData, 'protocol' | 'processId' | 'lines'>> = {},
+): ApiEnvelope<ExecutionLogsData> {
+  return {
+    ok: true,
+    data: {
+      protocol: 4,
+      processId,
+      lines,
+      nextSeq: lines.length + 1,
+      running: true,
+      exitCode: null,
+      truncated: false,
+      ...overrides,
+    },
+  } satisfies ApiEnvelope<ExecutionLogsData>;
+}
+
+function logLine(seq: number) {
+  return { seq, stream: 'stdout', text: `line-${seq}`, at: '2026-12-09T00:00:00Z' };
+}
+
+function logHarness(initialProcessId: string | null = 'p-1') {
+  let state: import('./model').RunSnapshot = {
+    ...INITIAL_RUN_SNAPSHOT,
+    phase: 'running',
+    process: initialProcessId === null ? null : startedView(startedData),
+  };
+  const ref: { current: LogInput | null } = {
+    current: initialProcessId === null ? null : { processId: initialProcessId, logCursor: 0 },
+  };
+  const process: { current: ReturnType<typeof startedView> | null } = {
+    current: initialProcessId === null ? null : startedView(startedData),
+  };
+  const applyLogs = makeApplyLogs((updater) => {
+    state = updater(state);
+  }, ref, process);
+  return {
+    ref,
+    process,
+    applyLogs,
+    get state() {
+      return state;
+    },
+    error: () => state.error,
+  };
 }
 
 describe('RunPanel', () => {
@@ -99,6 +157,7 @@ describe('RunPanel', () => {
     expect(html).not.toContain('data-testid="run-confirm"');
     expect(html).not.toContain('data-testid="run-write-disabled"');
     expect(html).not.toContain('data-testid="run-error"');
+    expect(html).not.toContain('data-testid="run-log-limit"');
   });
 
   it('offers all four templates in the selector', () => {
@@ -124,6 +183,13 @@ describe('RunPanel', () => {
   it('exposes the frozen visualizer choices in the model', () => {
     expect(RUN_TEMPLATES).toHaveLength(4);
     expect(RUN_VISUALIZERS.map((item) => item.id)).toEqual(['rviz', 'gazebo', 'none']);
+    for (const visualizer of ['rviz', 'gazebo', 'none'] as const) {
+      expect(buildPlanRequest(root, {
+        ...INITIAL_RUN_SNAPSHOT.form,
+        templateId: 'visualizer',
+        visualizer,
+      })).toEqual({ workspaceRoot: root, templateId: 'visualizer', visualizer });
+    }
   });
 
   it('keeps a running process and reports an error when stop returns stopped=false', () => {
@@ -199,5 +265,31 @@ describe('RunPanel', () => {
     expect(await first).toBe(1);
     expect(gate.busy).toBe(false);
     expect(await gate.run(() => Promise.resolve(2))).toBe(2);
+  });
+
+  it('caps retained logs with the shared LOG_DISPLAY_LIMIT', () => {
+    expect(LOG_DISPLAY_LIMIT).toBe(500);
+    const harness = logHarness();
+    const lines = Array.from({ length: 520 }, (_, index) => logLine(index + 1));
+    harness.applyLogs(logsEnvelope('p-1', lines));
+    expect(harness.state.logs).toHaveLength(500);
+    expect(harness.state.logs[0]?.seq).toBe(21);
+    expect(harness.state.logs.at(-1)?.seq).toBe(520);
+    expect(harness.state.logCursor).toBe(520);
+    // 渲染层面的提示与固定高度容器由 e2e（run-log-limit/run-log-line）守卫。
+  });
+
+  it('drops stale log responses from a previous process and rejects missing process context', () => {
+    const harness = logHarness();
+    expect(harness.applyLogs(logsEnvelope('p-0', [logLine(1)]))).toBe(false);
+    expect(harness.state.logs).toHaveLength(0);
+    expect(harness.state.logCursor).toBe(0);
+    expect(harness.error()).toBeNull();
+
+    harness.ref.current = null;
+    harness.process.current = null;
+    expect(harness.applyLogs(logsEnvelope('p-1', [logLine(1)]))).toBe(false);
+    expect(harness.state.logs).toHaveLength(0);
+    expect(harness.error()).toBeNull();
   });
 });

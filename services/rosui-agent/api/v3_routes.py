@@ -32,6 +32,8 @@ V3_ROUTES = (
 _PROTOCOL = 3
 _MAX_FILE_BYTES = 1024 * 1024
 _MAX_LINES = 2000
+_DEFAULT_SCAN_BUDGET_SECONDS = 10.0
+_MAX_SCAN_BUDGET_SECONDS = 300.0
 
 
 def handle_v3_request(
@@ -63,6 +65,19 @@ def _body_object(body: Optional[dict[str, Any]]) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise AgentError("BAD_REQUEST", "request body must be a JSON object")
     return body
+
+
+def _scan_budget_seconds(options: dict[str, Any]) -> float | None:
+    """Validate/clamp the optional scan budget; invalid values use the default."""
+    if "scanBudgetSeconds" not in options:
+        return None
+    value = options["scanBudgetSeconds"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return _DEFAULT_SCAN_BUDGET_SECONDS
+    seconds = float(value)
+    if seconds <= 0 or seconds != seconds or seconds in (float("inf"), float("-inf")):
+        return _DEFAULT_SCAN_BUDGET_SECONDS
+    return min(seconds, _MAX_SCAN_BUDGET_SECONDS)
 
 
 def _root(body: dict[str, Any], options: dict[str, Any]) -> str:
@@ -102,7 +117,7 @@ def _topics(body: dict[str, Any], options: dict[str, Any]) -> dict[str, Any]:
         result = scan_topics(
             root,
             requested,
-            budget_seconds=options.get("scanBudgetSeconds"),
+            budget_seconds=_scan_budget_seconds(options),
         )
     except (OSError, ValueError, TypeError):
         raise AgentError("SCAN_FAILED", "topic scan failed")

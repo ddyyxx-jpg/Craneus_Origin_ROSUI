@@ -83,6 +83,29 @@ class V3RouteTest(unittest.TestCase):
             self._v3("topics/scan", {"root": self.root})
         scan.assert_called_once_with(self.root, None, budget_seconds=0.25)
 
+    def test_scan_budget_seconds_clamp_and_default(self) -> None:
+        fake = {"source": "ros2-cli", "topics": [], "warnings": []}
+        cases = {
+            "abc": 10.0,
+            -1: 10.0,
+            0: 10.0,
+            True: 10.0,
+            float("inf"): 10.0,
+            9999: 300.0,
+            2.5: 2.5,
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.options["scanBudgetSeconds"] = value
+                with mock.patch.object(v3_routes, "scan_topics", return_value=fake) as scan:
+                    response = self._v3("topics/scan", {"root": self.root})
+                self.assertTrue(response["ok"])
+                scan.assert_called_once_with(self.root, None, budget_seconds=expected)
+        self.options.pop("scanBudgetSeconds")
+        with mock.patch.object(v3_routes, "scan_topics", return_value=fake) as scan:
+            self._v3("topics/scan", {"root": self.root})
+        scan.assert_called_once_with(self.root, None, budget_seconds=None)
+
     def test_file_read_lines_truncation_and_bounds(self) -> None:
         target = Path(self.root) / "code.txt"
         target.write_text("a\nb\nc\n", encoding="utf-8")

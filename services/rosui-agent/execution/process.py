@@ -41,6 +41,9 @@ CHILD_ENV_PREFIXES = ("ROS_", "AMENT_", "COLCON_", "RMW_", "GAZEBO_")
 CHILD_ENV_DENYLIST = ("LD_PRELOAD", "PYTHONPATH", "PYTHONHOME")
 DEFAULT_MAX_RUNNING = 8
 LOG_BUFFER_LIMIT = 2000
+MAX_LOG_LINE_BYTES = 8192
+MAX_REGISTRY_RECORDS = 128
+_LOG_TRUNCATION_MARKER = "...[truncated]"
 
 
 def _child_environment(plan_env: dict[str, str]) -> dict[str, str]:
@@ -81,6 +84,18 @@ def _started_at() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _truncate_log_line(text: str) -> tuple[str, bool]:
+    """Cap one log line at MAX_LOG_LINE_BYTES (UTF-8), marking truncation."""
+    encoded = text.encode("utf-8", errors="replace")
+    if len(encoded) <= MAX_LOG_LINE_BYTES:
+        return text, False
+    marker = _LOG_TRUNCATION_MARKER.encode("utf-8")
+    keep = max(0, MAX_LOG_LINE_BYTES - len(marker))
+    # Decode with errors="ignore" so a multibyte character is never cut in half.
+    trimmed = encoded[:keep].decode("utf-8", errors="ignore")
+    return trimmed + _LOG_TRUNCATION_MARKER, True
+
+
 @dataclass
 class ProcessRecord:
     processId: str
@@ -98,8 +113,9 @@ class ProcessRecord:
     _lock: Lock = field(default_factory=Lock, repr=False)
 
     def append_log(self, stream: str, text: str, at: str) -> None:
+        text, line_truncated = _truncate_log_line(text)
         with self._lock:
-            if len(self.logs) == self.logs.maxlen:
+            if len(self.logs) == self.logs.maxlen or line_truncated:
                 self.truncated = True
             self.logs.append({"seq": self.nextSeq, "stream": stream, "text": text, "at": at})
             self.nextSeq += 1
@@ -145,11 +161,27 @@ class ProcessRegistry:
         popen_factory: Optional[PopenFactory] = None,
         now: Optional[Callable[[], str]] = None,
         max_running: int = DEFAULT_MAX_RUNNING,
+        max_records: int = MAX_REGISTRY_RECORDS,
     ) -> None:
         self._processes: dict[str, ProcessRecord] = {}
         self._popen_factory: PopenFactory = popen_factory or subprocess.Popen
         self._now = now or _started_at
         self._max_running = max_running
+        self._max_records = max_records
+
+    def _evict_finished(self) -> None:
+        """Drop oldest exited records only; running records are never evicted."""
+        if self._max_records <= 0:
+            return
+        finished = [
+            (record.startedAt, process_id)
+            for process_id, record in self._processes.items()
+            if record.popen.poll() is not None
+        ]
+        finished.sort(key=lambda item: item[0])
+        excess = len(self._processes) - self._max_records
+        for _, process_id in finished[:max(0, excess)]:
+            self._processes.pop(process_id, None)
 
     def start(
         self,
@@ -202,6 +234,7 @@ class ProcessRegistry:
             popen=popen,
         )
         self._processes[record.processId] = record
+        self._evict_finished()
         Thread(
             target=self._collect_logs,
             args=(record,),
@@ -236,6 +269,7 @@ class ProcessRegistry:
         try:
             for raw in iter(stream.readline, b""):
                 text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+                # append_log applies the shared byte cap and truncation marker.
                 record.append_log("stdout", text.rstrip("\r\n"), self._now())
         except (OSError, ValueError):
             pass

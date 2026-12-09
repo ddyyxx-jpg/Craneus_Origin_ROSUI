@@ -10,6 +10,8 @@ import {
   capabilities,
   describeEnvelopeError,
   effectiveDryRun,
+  appendLogs,
+  LOG_DISPLAY_LIMIT,
   createLogPollGate,
   INITIAL_RUN_SNAPSHOT,
   nextLogCursor,
@@ -20,6 +22,7 @@ import {
   type ExecutionClient,
   type RunFormValues,
   type RunPhase,
+  type RunProcessView,
   type RunSnapshot,
   type RunTemplateId,
   type VisualizerId,
@@ -46,44 +49,84 @@ export function stopFailureState(envelope: ApiEnvelope<StopExecutionData>): Part
   return null;
 }
 
-export function RunPanel(props: RunPanelProps) {
-  const { root, settings, client } = props;
-  const [snapshot, setSnapshot] = useState<RunSnapshot>(INITIAL_RUN_SNAPSHOT);
-  const processRef = useRef(snapshot.process);
-  processRef.current = snapshot.process;
-  // 慢轮询可能与定时器下一跳重叠；同一游标只允许一个在途请求，避免重复追加。
-  const logsPollGateRef = useRef<ReturnType<typeof createLogPollGate<ApiEnvelope<ExecutionLogsData>>> | null>(null);
-  if (!logsPollGateRef.current) logsPollGateRef.current = createLogPollGate<ApiEnvelope<ExecutionLogsData>>();
+/** 日志轮询使用的进程身份与游标快照；进程停止/退出时清空，旧进程响应直接丢弃。 */
+export interface LogInput {
+  processId: string;
+  logCursor: number;
+}
 
-  const applyLogs = useCallback((envelope: ApiEnvelope<ExecutionLogsData>): boolean => {
+/** 纯函数核心：仅接受与当前进程身份一致的响应，测试可直接覆盖竞态场景。 */
+export function makeApplyLogs(
+  setSnapshot: (updater: (current: RunSnapshot) => RunSnapshot) => void,
+  logInputRef: { current: LogInput | null },
+  processRef?: { current: RunProcessView | null },
+) {
+  return function applyLogs(envelope: ApiEnvelope<ExecutionLogsData>): boolean {
     if (!envelope.ok) return false;
+    const input = logInputRef.current;
+    const currentProcessId = processRef?.current?.processId ?? null;
+    // 进程身份必须与轮询快照及当前 processRef 同时一致，旧进程响应直接丢弃。
+    if (
+      !input ||
+      !currentProcessId ||
+      envelope.data.processId !== input.processId ||
+      envelope.data.processId !== currentProcessId
+    ) return false;
     const { lines, nextSeq, running, exitCode } = envelope.data;
+    if (!running) {
+      logInputRef.current = null;
+      if (processRef) processRef.current = null;
+    }
     setSnapshot((current) => ({
       ...current,
-      logs: [...current.logs, ...lines.map((line) => ({ ...line }))].slice(-500),
-      logCursor: nextLogCursor(current.logCursor, nextSeq),
+      logs: appendLogs(current.logs, lines),
+      logCursor: nextLogCursor(input.logCursor, nextSeq),
       exitCode: running ? null : exitCode,
       ...(current.phase === 'running' && !running
         ? { phase: 'idle' as const, process: null }
         : {}),
     }));
     return lines.length > 0;
-  }, []);
+  };
+}
+
+export function RunPanel(props: RunPanelProps) {
+  const { root, settings, client } = props;
+  const [snapshot, setSnapshot] = useState<RunSnapshot>(INITIAL_RUN_SNAPSHOT);
+  const processRef = useRef(snapshot.process);
+  processRef.current = snapshot.process;
+  // 日志响应以该快照（而非渲染中的 state）为准，避免跨进程旧响应污染游标。
+  const logInputRef = useRef<LogInput | null>(null);
+  // 慢轮询可能与定时器下一跳重叠；同一游标只允许一个在途请求，避免重复追加。
+  const logsPollGateRef = useRef<ReturnType<typeof createLogPollGate<ApiEnvelope<ExecutionLogsData>>> | null>(null);
+  if (!logsPollGateRef.current) logsPollGateRef.current = createLogPollGate<ApiEnvelope<ExecutionLogsData>>();
+
+  // 仅在进程存活且 running 时维护日志上下文；停止或自然退出会清空，后续 tick 不再 Poll。
+  useEffect(() => {
+    const process = snapshot.process;
+    if (snapshot.phase === 'running' && process) {
+      logInputRef.current = { processId: process.processId, logCursor: snapshot.logCursor };
+    } else {
+      logInputRef.current = null;
+    }
+  }, [snapshot.phase, snapshot.process, snapshot.logCursor]);
+
+  const applyLogs = useCallback(makeApplyLogs(setSnapshot, logInputRef, processRef), []);
 
   const refreshLogs = useCallback(async (): Promise<boolean> => {
-    const process = processRef.current;
+    const input = logInputRef.current;
     const gate = logsPollGateRef.current;
-    if (!process || !gate) return false;
+    if (!input || !gate) return false;
     try {
       const envelope = await gate.run(() => client.executionLogs({
-        processId: process.processId,
-        after: snapshot.logCursor,
+        processId: input.processId,
+        after: input.logCursor,
       }));
       return envelope === null ? false : applyLogs(envelope);
     } catch {
       return false;
     }
-  }, [applyLogs, client, snapshot.logCursor]);
+  }, [applyLogs, client]);
 
   const refreshProcesses = useCallback(async () => {
     const envelope = await client.listProcesses();
@@ -95,6 +138,7 @@ export function RunPanel(props: RunPanelProps) {
     setSnapshot((current) => {
       const processes = envelope.data.processes.map(processView);
       const exited = processExited(current, envelope.data.processes);
+      if (exited) logInputRef.current = null;
       return exited ? { ...current, ...exited, processes } : { ...current, processes };
     });
     return envelope;
@@ -116,8 +160,11 @@ export function RunPanel(props: RunPanelProps) {
 
   useEffect(() => {
     if (snapshot.phase !== 'running') return;
+    // tick 捕获启动时的进程身份；若期间切换进程，响应携带的旧 processId 会被 applyLogs 丢弃。
+    const tickProcessId = snapshot.process?.processId ?? null;
     let active = true;
     const tick = async (): Promise<void> => {
+      if (!tickProcessId || logInputRef.current?.processId !== tickProcessId) return;
       const hadLines = await refreshLogs();
       if (!active) return;
       if (hadLines) await refreshProcesses();
@@ -130,7 +177,7 @@ export function RunPanel(props: RunPanelProps) {
       active = false;
       clearInterval(timer);
     };
-  }, [refreshLogs, refreshProcesses, snapshot.phase]);
+  }, [refreshLogs, refreshProcesses, snapshot.phase, snapshot.process?.processId]);
 
   function updateField<K extends keyof RunFormValues>(key: K, value: RunFormValues[K]): void {
     setSnapshot((current) => ({
@@ -250,6 +297,7 @@ export function RunPanel(props: RunPanelProps) {
         ]),
       }));
       processRef.current = null;
+      logInputRef.current = null;
       await refreshProcesses();
     } catch (error) {
       setSnapshot((current) => ({
@@ -462,6 +510,11 @@ export function RunPanel(props: RunPanelProps) {
           </div>
         ) : null}
       </div>
+      {snapshot.logs.length > 0 && (
+        <div className="m2-run-log-limit" data-testid="run-log-limit">
+          仅显示最近 {LOG_DISPLAY_LIMIT} 行
+        </div>
+      )}
       {snapshot.error !== null && (
         <div
           className="m2-run-error"

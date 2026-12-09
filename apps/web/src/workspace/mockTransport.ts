@@ -429,12 +429,13 @@ function executionPlan(body: Record<string, unknown>): ExecutionPlanResult {
 const MOCK_PROCESSES: ProcessInfo[] = [];
 const MOCK_PROCESS_START_MS = new Map<string, number>();
 
-const MOCK_LOG_TEMPLATES: readonly (readonly [string, string])[] = [
-  ['stdout', 'mock: process started'],
-  ['stderr', 'mock: launching node'],
-  ['stdout', 'mock: heartbeat 1'],
-  ['stdout', 'mock: heartbeat 2'],
-  ['stderr', 'mock: waiting for shutdown'],
+// 后端 process.py 已合并 stdout/stderr，统一标记为 stdout，避免前端再区分两个流。
+const MOCK_LOG_TEMPLATES: readonly string[] = [
+  'mock: process started',
+  'mock: launching node',
+  'mock: heartbeat 1',
+  'mock: heartbeat 2',
+  'mock: waiting for shutdown',
 ];
 
 export interface MockAgentTransport extends AgentTransport {
@@ -688,9 +689,9 @@ export function createMockAgentTransport(): MockAgentTransport {
         const running = process.running && emitted < MOCK_LOG_TEMPLATES.length;
         const exitCode = running ? null : process.running ? null : process.exitCode;
         const lines = MOCK_LOG_TEMPLATES.slice(Math.min(after, emitted), emitted).map(
-          ([stream, text], index) => ({
+          (text, index) => ({
             seq: Math.min(after, emitted) + index + 1,
-            stream,
+            stream: 'stdout',
             text,
             at: new Date(startedAt + (Math.min(after, emitted) + index) * 300).toISOString(),
           }),

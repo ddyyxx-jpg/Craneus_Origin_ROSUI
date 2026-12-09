@@ -73,6 +73,7 @@ describe('mockTransport M2 routes', () => {
     expect(initial.ok && initial.data.protocol).toBe(4);
     if (!initial.ok) throw new Error(initial.error.message);
     expect(initial.data.lines.map((line) => line.seq)).toEqual([1]);
+    expect(initial.data.lines.every((line) => line.stream === 'stdout')).toBe(true);
     expect(initial.data.nextSeq).toBe(2);
     expect(initial.data.running).toBe(true);
     expect(initial.data.exitCode).toBeNull();
@@ -89,15 +90,24 @@ describe('mockTransport M2 routes', () => {
     if (!missing.ok) expect(missing.error.code).toBe('NOT_FOUND');
   });
 
-  it('previews visualizer none with empty argv and a warning', async () => {
+  it('previews all three visualizer states rviz/gazebo/none', async () => {
     const m2 = createM2Client(createMockAgentTransport());
-    const plan = await m2.planExecution({
-      workspaceRoot: MOCK_ROOTS[0]!.path,
-      templateId: 'visualizer',
-      visualizer: 'none',
-    });
-    expect(plan.ok && plan.data.argv).toEqual([]);
-    expect(plan.ok && plan.data.warnings.join(' ')).toContain('none');
+    const expected: Record<'rviz' | 'gazebo' | 'none', string[]> = {
+      rviz: ['rviz2'],
+      gazebo: ['gazebo'],
+      none: [],
+    };
+    for (const visualizer of ['rviz', 'gazebo', 'none'] as const) {
+      const plan = await m2.planExecution({
+        workspaceRoot: MOCK_ROOTS[0]!.path,
+        templateId: 'visualizer',
+        visualizer,
+      });
+      expect(plan.ok && plan.data.argv).toEqual(expected[visualizer]);
+      if (visualizer === 'none') {
+        expect(plan.ok && plan.data.warnings.join(' ')).toContain('none');
+      }
+    }
   });
 
   it('returns protocol 2 envelopes for preview, write, plan, start, stop and processes', async () => {

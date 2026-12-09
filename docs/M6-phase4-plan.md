@@ -1,9 +1,9 @@
-# M6 Phase4 实施计划（已实现，p4-gate3 通过）
+# M6 Phase4 实施计划（已实现，p4-gate5 通过）
 
-> 状态：**已实现并通过 `p4-gate3`**（2026-12-09 14:31 CST，12 项串行 exit 0，HEAD `fdc09f0`）。能力与协议细节以本文与 [`docs/M6-phase4-protocol4.md`](M6-phase4-protocol4.md) 为准；M1/protocol 1、M2/protocol 2、M3/protocol 3 冻结不变。
+> 状态：**已实现并通过最终门禁 `p4-gate5`**（2026-12-09 16:46–16:49 CST，12 项串行 exit 0，HEAD 全程 `f235161`）。PR #15 初始 head `f235161`（OPEN），review 修复后的最终 head 以 GitHub PR `headRefOid` 为准，不写死未发生的后续 hash。历史基线 `p4-gate3`（2026-12-09 14:31 CST，HEAD `fdc09f0`，即 Phase 3 合并基线）非当前权威。能力与协议细节以本文与 [`docs/M6-phase4-protocol4.md`](M6-phase4-protocol4.md) 为准；M1/protocol 1、M2/protocol 2、M3/protocol 3 冻结不变。
 > 基线：**PR #10 已合并**，mergeCommit `fdc09f0ae584e4ee53032bf0a430c268899bb452`（短 `fdc09f0`，`main@fdc09f0`）；分支 `feat/m6-phase4-run`。
 > 依据：`docs/M6-落地方案.md`（Phase 4 / AC-8、AC-9）、`docs/M6-phase2-protocol2.md`、`docs/M6-phase3-protocol3.md`（附录格式与冻结边界）。
-> 发布：**Phase 4 合成单个 PR 交用户审，不 merge**；PR 尚未创建，不写死 head hash，最终 head 以 PR `headRefOid` 为准。
+> 发布：**Phase 4 合成单个 PR #15** 交用户审（初始 head `f235161`，state=`OPEN`），**不 merge**；不写死后续 head hash，review 修复后的最终 head 以 PR `headRefOid` 为准。
 
 ## 1. 范围 / 非范围
 
@@ -29,34 +29,36 @@
 
 - 默认 dry-run：未带显式确认只返回 plan；真执行需前端设置 opt-out + `run-confirm-accept` + `allowExecute=true`；未真跑 colcon/launch。
 - 进程隔离：`start_new_session` 独立 PGID，`/proc` starttime 校验后回收；重复 argv+cwd 与并发上限（8）守卫；子进程 env 白名单。
-- 日志仅内存 ring buffer（上限 2000 行），`truncated=true` 表示已有行被丢弃；agent 重启后进程与日志不持久化。
+- 日志仅内存 ring buffer（后端上限 2000 行），`truncated=true` 表示已有行被丢弃；前端仅展示最近 500 行（`LOG_DISPLAY_LIMIT`），UI 以 `run-log-limit` 提示；单行超过 8192 bytes 截断与历史进程淘汰（仅退出进程，running 永不淘汰）已在 PR #15 review 修复中落地（由 `p4-gate5` 验证）。agent 重启后进程与日志不持久化。
 - v3 加固：root 内软链一律 `PATH_ESCAPE`；FIFO 以 `O_NONBLOCK` 快速失败；`O_NOFOLLOW` + `fstat(S_ISREG)` + 1MB 复核；topic scan 总预算 10s / 每 topic 剩余超时；不写 ROSWORK。
 - token 仍由 dispatch 校验，不进前端 bundle；不新增 ErrorCode，错误复用既有 9 个。
 
-## 5. 门禁 `p4-gate3`（权威）
+## 5. 门禁 `p4-gate5`（权威）
 
-2026-12-09 14:31 CST，12 项串行 exit 0，HEAD `fdc09f0`。
+2026-12-09 16:46–16:49 CST，12 项串行 exit 0，HEAD 全程 `f235161`。
 
 | 项 | 结果 |
 |---|---|
-| `corepack pnpm build` | 0（Vite 241 modules，1.13s） |
+| `corepack pnpm build` | 0（Vite 241 modules，1.14s） |
 | `corepack pnpm check` | 0（IR 5/5） |
-| vitest | 34 files / 198 tests |
-| Python agent / project / root | 99（98 passed + 1 skipped）/ 23 / 122（121 passed + 1 skipped） |
-| `python3 -m py_compile` | 8 |
+| 全量 vitest | 34 files / 200 tests |
+| Python agent / project / root | 102（101 passed + 1 skipped）/ 23 / 125（124 passed + 1 skipped） |
+| `python3 -m py_compile` | 5 个本次改动 py |
 | `server.py --help` | 0 |
-| 默认全量 e2e | 84 tests → 82 passed + 2 skipped + 0 failed（2.3m） |
-| 重点 spec | binding 5/5、m6-run 6/6、m6-nodes 7/7、lod 5/5 |
-| 隔离 perf | 2 passed（full 698.7ms / placeholder 290.4ms，dragAvg 0.015/0.015） |
+| 默认全量 e2e | 84 tests → 82 passed + 2 skipped + 0 failed（136s / 2.3m） |
+| 重点 spec | binding / m6-run / m6-nodes / lod / workspace-shell / m4-inspector 全绿 |
+| 隔离 perf | 2 passed（full 660.2ms / placeholder 273.2ms，dragAvg 0.0125/0.010） |
 | `git diff --check` | 0 |
 | 端口/进程 | 干净 |
 | 初始画布 | 5 节点 / 1 连线 |
 
+历史基线（**非当前权威**）：`p4-gate3`（2026-12-09 14:31 CST，12 项串行 exit 0，HEAD `fdc09f0`，即 Phase 3 合并基线）为 build 0（Vite 241 modules，1.13s）、check 0、vitest 34 files / 198 tests、Python agent 99（98 passed + 1 skipped）/ project 23 / root 122（121 passed + 1 skipped）、py_compile 8、默认全量 e2e 84 → 82 passed + 2 skipped + 0 failed、perf 2 passed（full 698.7ms / placeholder 290.4ms，dragAvg 0.015/0.015）、diff --check 0、端口/进程干净、初始 5 节点 / 1 连线。
+
 ## 6. 风险
 
 - 低风险 P2：日志 ring buffer 仅内存、2000 行上限，超出即 `truncated=true`；真执行默认 dry-run，未真跑 colcon/launch；per-node Stop 仍走 RunPanel（卡片 start 为 dry-run plan 入口）；product “用户已编辑时忽略迟到 init” 是另行评估项。
-- Phase 4 PR 尚未创建，最终 head 以 PR `headRefOid` 为准。
+- Phase 4 PR #15 已开（初始 head `f235161`，OPEN），review 修复后的最终 head 以 PR `headRefOid` 为准。
 
 ## 7. 发布方式
 
-S1–S6 合成**单个 Phase 4 PR**，交用户审，**不 merge**；未经当前对话明确授权不 push。
+S1–S6 合成**单个 Phase 4 PR #15**（初始 head `f235161`，OPEN），交用户审，**不 merge**；review 修复后的最终 head 以 PR `headRefOid` 为准；未经当前对话明确授权不 push。

@@ -132,6 +132,10 @@ def _launch_file(value: Any) -> str:
     normalized = check_relative_path(value)
     if _LAUNCH_FILE.fullmatch(normalized) is None or ".." in normalized.split("/"):
         raise AgentError("BAD_REQUEST", "launchFile must be a relative ROS package path")
+    # A leading dash would turn the launch file into a ``ros2 launch`` option
+    # (e.g. ``--help``), so it must never reach argv.
+    if normalized.startswith("-"):
+        raise AgentError("BAD_REQUEST", "launchFile must not start with '-'")
     if _SHELL_META.search(normalized):
         raise AgentError("BAD_REQUEST", "launchFile contains forbidden characters")
     return normalized

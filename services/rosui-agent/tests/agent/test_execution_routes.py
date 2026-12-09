@@ -140,6 +140,12 @@ class ExecutionRouteTest(unittest.TestCase):
         traversal = self._plan("launch", packageName="demo_pkg", launchFile="../evil.launch.py")
         self.assertEqual(traversal["error"]["code"], "PATH_ESCAPE")
 
+        # A leading dash would become a ros2 launch option (e.g. --help).
+        for launch_file in ("--help", "-h", "-launch"):
+            with self.subTest(launchFile=launch_file):
+                dash = self._plan("launch", packageName="demo_pkg", launchFile=launch_file)
+                self.assertEqual(dash["error"]["code"], "BAD_REQUEST")
+
         bad_template = self._plan("sudo", packageName="demo_pkg")
         self.assertEqual(bad_template["error"]["code"], "BAD_REQUEST")
 
@@ -441,6 +447,105 @@ class ExecutionRouteTest(unittest.TestCase):
         self.assertEqual(len(snapshot["lines"]), process_module.LOG_BUFFER_LIMIT)
         self.assertEqual(snapshot["lines"][0]["seq"], 11)
         self.assertEqual(snapshot["nextSeq"], process_module.LOG_BUFFER_LIMIT + 11)
+
+    def test_single_log_line_byte_cap_and_collect(self) -> None:
+        record = process_module.ProcessRecord(
+            processId="line-cap",
+            templateId="fake",
+            argv=["true"],
+            cwd=self.root,
+            pid=1,
+            starttime=None,
+            startedAt="2026-01-01T00:00:00Z",
+            popen=FakePopen(pid=1),
+        )
+        huge = "汉" * 1_000_000
+        record.append_log("stdout", huge, "2026-01-01T00:00:00Z")
+        line = record.logs[0]
+        self.assertTrue(record.truncated)
+        self.assertLessEqual(len(line["text"].encode("utf-8")), 8192)
+        self.assertTrue(line["text"].endswith("...[truncated]"))
+        self.assertLess(len(line["text"]), 10_000)
+        self.assertEqual(len(record.logs), 1)
+
+        # _collect_logs applies the same cap before the line reaches the ring.
+        fake = FakePopen(pid=2)
+        class FakeStream:
+            def __init__(self) -> None:
+                self.lines = iter([("x" * 1_000_000 + "\n").encode("utf-8")])
+
+            def readline(self) -> bytes:
+                return next(self.lines, b"")
+
+            def close(self) -> None:
+                return None
+
+        fake.stdout = FakeStream()  # type: ignore[assignment]
+        registry = ProcessRegistry()
+        collect_record = process_module.ProcessRecord(
+            processId="collect-cap",
+            templateId="fake",
+            argv=["true"],
+            cwd=self.root,
+            pid=2,
+            starttime=None,
+            startedAt="2026-01-01T00:00:00Z",
+            popen=fake,
+        )
+        with mock.patch.object(registry, "_now", return_value="2026-01-01T00:00:00Z"):
+            registry._collect_logs(collect_record)
+        line = collect_record.logs[0]
+        self.assertEqual(len(collect_record.logs), 1)
+        self.assertLessEqual(len(line["text"].encode("utf-8")), 8192)
+        self.assertTrue(line["text"].endswith("...[truncated]"))
+        self.assertTrue(collect_record.truncated)
+
+    def test_registry_evicts_oldest_finished_only(self) -> None:
+        registry = ProcessRegistry(max_records=3)
+        counter = iter(range(101, 200))
+
+        def factory(*args: object, **kwargs: object) -> FakePopen:
+            return FakePopen(pid=next(counter))
+
+        stamps = iter(
+            f"2026-01-01T00:00:{index:02d}Z" for index in range(4)
+        )
+        with (
+            mock.patch.object(process_module, "read_starttime", return_value=1234),
+            mock.patch.object(registry, "_popen_factory", factory),
+            mock.patch.object(registry, "_now", side_effect=lambda: next(stamps)),
+            mock.patch.object(registry, "_collect_logs"),
+        ):
+            ids = [
+                registry.start("fake", ["true", str(i)], self.root, {})["processId"]
+                for i in range(4)
+            ]
+        # First two exit; the last two stay running.
+        for process_id in ids[:2]:
+            registry._processes[process_id].popen.returncode = 0
+        registry._evict_finished()
+        self.assertNotIn(ids[0], registry._processes)
+        self.assertIn(ids[1], registry._processes)
+        self.assertIn(ids[2], registry._processes)
+        self.assertIn(ids[3], registry._processes)
+        # Running records are never evicted, even when they are the oldest.
+        registry._processes[ids[1]].popen.returncode = 0
+        registry._evict_finished()
+        self.assertEqual(list(registry._processes), [ids[1], ids[2], ids[3]])
+
+        # New starts also evict finished history, never the running records.
+        popen = FakePopen(pid=250)
+        popen.returncode = 0
+        with (
+            mock.patch.object(process_module, "read_starttime", return_value=1234),
+            mock.patch.object(registry, "_popen_factory", return_value=popen),
+            mock.patch.object(registry, "_now", return_value="2026-01-01T00:01:00Z"),
+            mock.patch.object(registry, "_collect_logs"),
+        ):
+            newest = registry.start("fake", ["true", "new"], self.root, {})["processId"]
+        self.assertIn(ids[3], registry._processes)
+        self.assertIn(newest, registry._processes)
+        self.assertEqual(len(registry._processes), 3)
 
     def test_visualizer_none_plan_and_start_rejected(self) -> None:
         planned = self._plan("visualizer", visualizer="none")

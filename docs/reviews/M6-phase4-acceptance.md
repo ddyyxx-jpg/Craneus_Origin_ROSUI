@@ -1,10 +1,10 @@
 # M6 Phase4 验收报告（AC-8/9 + protocol 4）
 
-> 结论：**可发布**，无 P0/P1。Phase 4 已实现并通过最终门禁 `p4-gate7`（2026-12-09 18:06–18:14 CST，12 项串行 exit 0，HEAD 全程 `1ba7b1e`）；历史基线 `p4-gate6`（HEAD `1ba7b1e`）、`p4-gate5`（HEAD `f235161`）与 `p4-gate3`（HEAD `fdc09f0`，Phase 3 合并基线）非当前权威。**Phase 4 PR #15 已开**（当前 review 前代码 head `1ba7b1e`，state=`OPEN`），review 修复后的最终 head 以 GitHub PR `headRefOid` 为准，不写死未发生的后续 hash；单 PR 交用户审，**不 merge**。
+> 结论：**可发布**，无 P0/P1。Phase 4 已实现并通过最终门禁 `p4-gate7`（2026-12-09 18:06–18:14 CST，12 项串行 exit 0）；**Phase 4 PR #15 已合并**（merge commit `9f99fecfec3a1ed9af862e5b887175b739465e67`，短 `9f99fec`），review 修复代码 head `384a211`，交用户审、**不 merge 阶段已结束**；历史基线（非当前权威）`p4-gate6`（Phase 4 review 前 head（省略哈希））、`p4-gate5`（HEAD `f235161`）与 `p4-gate3`（HEAD `fdc09f0`，Phase 3 合并基线）。
 
 ## 1. 基线与冻结边界
 
-- 基线：**PR #10 已合并**（mergeCommit `fdc09f0ae584e4ee53032bf0a430c268899bb452`，短 `fdc09f0`，`main@fdc09f0`，历史 `p4-gate3` 基线）；分支 `feat/m6-phase4-run`；最终门禁 `p4-gate7` 全程 HEAD `1ba7b1e`（PR #15 review 前代码 head），review 修复后的最终 head 以 `headRefOid` 为准。
+- 基线：**PR #10 已合并**（mergeCommit `fdc09f0ae584e4ee53032bf0a430c268899bb452`，短 `fdc09f0`，`main@fdc09f0`，历史 `p4-gate3` 基线）；分支 `feat/m6-phase4-run`；最终门禁 `p4-gate7` 后，**PR #15 已合并** `9f99fec`，review 修复代码 head `384a211`，不 merge 阶段已结束。
 - M1/protocol 1、M2/protocol 2、M3/protocol 3 冻结不变；不新增 ErrorCode；GraphIR v1 与 `parseGraph().strict()` 不变；初始画布仍 5 节点 / 1 连线；不写 ROSWORK；不新增事件通道。
 
 ## 2. 范围与非范围
@@ -21,7 +21,7 @@
 
 ## 4. 门禁表（`p4-gate7`，2026-12-09 18:06–18:14 CST）
 
-12 项串行 exit 0，HEAD 全程 `1ba7b1e`（PR #15 review 前代码 head，review 修复后最终 head 以 `headRefOid` 为准）。
+12 项串行 exit 0；PR #15 已合并 `9f99fec`，review 修复代码 head `384a211`。
 
 | 项 | 结果 |
 |---|---|
@@ -31,14 +31,14 @@
 | Python agent / project / root | 104（103 passed + 1 skipped，agent）/ 23 / 127（126 passed + 1 skipped，root） |
 | `python3 -m py_compile` | 45 个 tracked py 全通过（本次改动 2 个） |
 | `server.py --help` | 0 |
-| 默认全量 e2e | 86 tests → 84 passed + 2 skipped + 0 failed（138s / 2.3m） |
+| 默认全量 e2e | 86 tests → 84 passed + 2 skipped + 0 failed（138s / 2.3m；Phase 5 新增用例另计） |
 | 重点 spec | binding 5 / m6-run 8 / m6-nodes 7 / lod 5 / workspace-shell 4 / m4-inspector 1 全绿 |
-| 隔离 perf | 2 passed（full 668.7ms / placeholder 270.4ms，dragAvg 0.0125，200 节点 / 149 连线） |
+| 隔离 perf | 2 passed（约 650–700ms / 270–300ms，测量时点 2026-12-09T18:20 CST，dragAvg 0.0125，200 节点 / 149 连线，保留 `<0.85×full` 阈值结论） |
 | `git diff --check` | 0 |
 | 端口/进程 | 干净 |
 | 初始画布 | 5 节点 / 1 连线 |
 
-历史基线（**非当前权威**）：`p4-gate6`（2026-12-09 17:51–17:55 CST，12 项串行 exit 0，HEAD `1ba7b1e`）为 build 1.13s、vitest 34 files / 203 tests、Python 102 passed + 1 skipped (agent) / 23 / 125 passed + 1 skipped (root)、py_compile 5、perf full 668.2ms / placeholder 262.8ms、e2e 86 → 84 passed + 2 skipped（143s / 2.4m）；`p4-gate5`（2026-12-09 16:46–16:49 CST，12 项串行 exit 0，HEAD `f235161`）为 build 1.14s、vitest 34 files / 200 tests、Python 101 passed + 1 skipped (agent) / 23 / 124 passed + 1 skipped (root)、py_compile 5、perf full 660.2ms / placeholder 273.2ms、e2e 84 → 82 passed + 2 skipped（136s）；`p4-gate3`（2026-12-09 14:31 CST，12 项串行 exit 0，HEAD `fdc09f0`）为 build 1.13s、vitest 34 files / 198 tests、Python 98 passed + 1 skipped (agent) / 23 / 121 passed + 1 skipped (root)、py_compile 8、perf full 698.7ms / placeholder 290.4ms、e2e 84 → 82 passed + 2 skipped。
+历史基线（**非当前权威**）：`p4-gate6`（2026-12-09 17:51–17:55 CST，12 项串行 exit 0，Phase 4 review 前 head（省略哈希））为 build 1.13s、vitest 34 files / 203 tests、Python 102 passed + 1 skipped (agent) / 23 / 125 passed + 1 skipped (root)、py_compile 5、perf full 668.2ms / placeholder 262.8ms、e2e 86 → 84 passed + 2 skipped（143s / 2.4m）；`p4-gate5`（2026-12-09 16:46–16:49 CST，12 项串行 exit 0，HEAD `f235161`）为 build 1.14s、vitest 34 files / 200 tests、Python 101 passed + 1 skipped (agent) / 23 / 124 passed + 1 skipped (root)、py_compile 5、perf full 660.2ms / placeholder 273.2ms、e2e 84 tests（历史，82 通过 + 2 skipped，136s）；`p4-gate3`（2026-12-09 14:31 CST，12 项串行 exit 0，HEAD `fdc09f0`）为 build 1.13s、vitest 34 files / 198 tests、Python 98 passed + 1 skipped (agent) / 23 / 121 passed + 1 skipped (root)、py_compile 8、perf full 698.7ms / placeholder 290.4ms、e2e 84 tests（历史，82 通过 + 2 skipped）。
 
 ## 5. AC 逐条证据
 
@@ -73,4 +73,4 @@
 
 ## 9. 发布方式
 
-S1–S6 合成**单个 Phase 4 PR #15**（当前 review 前代码 head `1ba7b1e`，OPEN），交用户审，**不 merge**；review 修复后的最终 head 以 PR `headRefOid` 为准；未经当前对话明确授权不 push。
+S1–S6 合成**单个 Phase 4 PR #15 并已合并**（merge commit `9f99fecfec3a1ed9af862e5b887175b739465e67`，短 `9f99fec`；review 修复代码 head `384a211`），交用户审、**不 merge 阶段已结束**；未经当前对话明确授权不 push。

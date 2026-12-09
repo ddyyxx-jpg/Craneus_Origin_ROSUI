@@ -1,6 +1,6 @@
 # M6 Phase 4 — protocol 4 正式附录
 
-> 状态：**正式附录（已实现，`p4-gate7` 验证）**（2026-12-09 18:06–18:14 CST，12 项串行 exit 0，HEAD 全程 `1ba7b1e`）。PR #15 当前（review 前代码）head `1ba7b1e`（OPEN），review 修复后的最终 head 以 GitHub PR `headRefOid` 为准，不写死未发生的后续 hash；历史基线 `p4-gate6`（HEAD `1ba7b1e`）、`p4-gate5`（HEAD `f235161`）与 `p4-gate3`（HEAD `fdc09f0`，Phase 3 合并基线）非当前权威。本文件是 `docs/M6-phase2-protocol2.md`（M2 / protocol 2）与 `docs/M6-phase3-protocol3.md`（M3 / protocol 3）的增补附录，只声明 Phase 4 新能力的版本归属。
+> 状态：**正式附录（已实现，`p4-gate7` 验证）**（2026-12-09 18:06–18:14 CST，12 项串行 exit 0）。**Phase 4 PR #15 已合并**（merge commit `9f99fecfec3a1ed9af862e5b887175b739465e67`，短 `9f99fec`），review 修复代码 head `384a211`，交用户审、**不 merge 阶段已结束**；历史基线（非当前权威）`p4-gate6`（Phase 4 review 前 head（省略哈希））、`p4-gate5`（HEAD `f235161`）与 `p4-gate3`（HEAD `fdc09f0`，Phase 3 合并基线）。本文件是 `docs/M6-phase2-protocol2.md`（M2 / protocol 2）与 `docs/M6-phase3-protocol3.md`（M3 / protocol 3）的增补附录，只声明 Phase 4 新能力的版本归属。
 > 版本约定：字段增删或语义变更必须开新版本并由 lead 批准；本附录不得被解读为对 protocol 1 / 2 / 3 的修订。
 
 ## 1. 冻结边界（M1 / protocol 1、M2 / protocol 2、M3 / protocol 3）
@@ -53,4 +53,4 @@
 
 - 真执行默认关闭；`allowExecute !== true` → `WRITE_DISABLED`；空 argv 不启动；重复 argv+cwd、并发上限（8）守卫；子进程独立 PGID + `/proc` starttime 校验回收。
 - 子进程 env 白名单 + plan env；不写 ROSWORK；token 不进前端 bundle；不新增事件通道（轮询 `execution/logs` 而非 SSE/WebSocket）。
-- `p4-gate7` 验证：12 项串行 exit 0、HEAD 全程 `1ba7b1e`（PR #15 review 前代码 head，最终 head 以 PR `headRefOid` 为准）；默认全量 e2e 86 → 84 passed + 2 skipped + 0 failed（138s / 2.3m），binding 5 / m6-run 8 / m6-nodes 7 / lod 5 / workspace-shell 4 / m4-inspector 1 全绿；隔离 perf full 668.7ms / placeholder 270.4ms（dragAvg 0.0125，200 节点 / 149 连线）；端口/进程干净。历史 `p4-gate6`（HEAD `1ba7b1e`）、`p4-gate5`（HEAD `f235161`）与 `p4-gate3`（HEAD `fdc09f0`）仅作基线。
+- `p4-gate7` 验证：12 项串行 exit 0；PR #15 已合并 `9f99fec`，review 修复代码 head `384a211`；默认全量 e2e 86 → 84 passed + 2 skipped + 0 failed（138s / 2.3m，Phase 5 新增用例另计），binding 5 / m6-run 8 / m6-nodes 7 / lod 5 / workspace-shell 4 / m4-inspector 1 全绿；隔离 perf 约 650–700ms / 270–300ms（测量时点 2026-12-09T18:20 CST，dragAvg 0.0125，200 节点 / 149 连线，保留 `<0.85×full` 阈值结论）；端口/进程干净。历史 `p4-gate6`（Phase 4 review 前 head（省略哈希））、`p4-gate5`（HEAD `f235161`）与 `p4-gate3`（HEAD `fdc09f0`）仅作基线。

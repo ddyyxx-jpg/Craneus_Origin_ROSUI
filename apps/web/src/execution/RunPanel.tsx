@@ -14,6 +14,7 @@ import {
   LOG_DISPLAY_LIMIT,
   createLogPollGate,
   INITIAL_RUN_SNAPSHOT,
+  type LogScrollMetrics,
   nextLogCursor,
   planView,
   processExited,
@@ -103,14 +104,47 @@ export function RunPanel(props: RunPanelProps) {
   const logsPollGateRef = useRef<ReturnType<typeof createLogPollGate<ApiEnvelope<ExecutionLogsData>>> | null>(null);
   if (!logsPollGateRef.current) logsPollGateRef.current = createLogPollGate<ApiEnvelope<ExecutionLogsData>>();
   const logViewRef = useRef<HTMLDivElement | null>(null);
-  // 追加前是否贴底由 onScroll 维护：一次批量追加 >40px 后仍保留追加前状态，避免停止跟随。
+  // 追加前是否贴底由 onScroll 维护；无 scroll 事件时首次追加前用容器实际 metrics 兜底。
+  // 一次批量追加 >40px 后仍保留追加前状态，避免错误退出跟随。
   const followLogsRef = useRef(true);
+  // 新进程首条追加前容器尚无可读 metrics；标记后由下一次追加兜底读取。
+  const followUnseenRef = useRef(true);
+  const followMetricsRef = useRef<LogScrollMetrics | null>(null);
+
+  const processId = snapshot.process?.processId ?? null;
+  // 新进程或卸载时重置跟随状态，避免上一进程的上滚位置影响新进程首条日志。
+  useEffect(() => {
+    followLogsRef.current = true;
+    followUnseenRef.current = true;
+    followMetricsRef.current = null;
+    const element = logViewRef.current;
+    if (element) {
+      followMetricsRef.current = {
+        scrollHeight: element.scrollHeight,
+        scrollTop: element.scrollTop,
+        clientHeight: element.clientHeight,
+      };
+    }
+    return () => {
+      followLogsRef.current = true;
+      followUnseenRef.current = true;
+      followMetricsRef.current = null;
+    };
+  }, [processId]);
 
   // 新日志到达时只读取追加前保存的跟随状态，不在追加后重新计算，否则大批量追加会错误退出跟随。
   useEffect(() => {
     const element = logViewRef.current;
     if (!element || snapshot.logs.length === 0) return;
-    if (followLogsRef.current) element.scrollTop = element.scrollHeight;
+    let shouldFollow = followLogsRef.current;
+    if (followUnseenRef.current) {
+      // 无 scroll 事件时用追加前读取的容器 metrics 兜底；未读到则保持重置后的跟随。
+      const metrics = followMetricsRef.current;
+      shouldFollow = metrics ? shouldFollowLogs(metrics) : true;
+      followLogsRef.current = shouldFollow;
+      followUnseenRef.current = false;
+    }
+    if (shouldFollow) element.scrollTop = element.scrollHeight;
   }, [snapshot.logs]);
 
   // 仅在进程存活且 running 时维护日志上下文；停止或自然退出会清空，后续 tick 不再 Poll。
@@ -501,7 +535,11 @@ export function RunPanel(props: RunPanelProps) {
         data-testid="run-log"
         data-exit-code={snapshot.exitCode === null ? undefined : String(snapshot.exitCode)}
         onScroll={(event) => {
-          followLogsRef.current = shouldFollowLogs(event.currentTarget);
+          const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
+          followMetricsRef.current = { scrollHeight, scrollTop, clientHeight };
+          followLogsRef.current = shouldFollowLogs(followMetricsRef.current);
+          // 用户一旦触发 scroll，后续追加不再用兜底 metrics 覆盖该显式状态。
+          followUnseenRef.current = false;
         }}
       >
         {snapshot.logs.length === 0 ? (

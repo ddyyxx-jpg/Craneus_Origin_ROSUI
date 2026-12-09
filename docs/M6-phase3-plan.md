@@ -76,7 +76,7 @@
 | `git diff --check` | 0 |
 | 端口/进程 | 5180/9090/8787 无监听、无残留进程 |
 
-历史基线（非当前权威）：`p3-gate3`（2026-12-08 22:53 CST，12 项串行 exit 0，HEAD 全程 `8b12147`）：build 0、check 0、vitest 34 files / 189 tests、Python agent 82 passed + 1 skipped (83 total) / project 23 / root 105 passed + 1 skipped (106 total)、py_compile 7 个本次改动 py、e2e 77 passed + 2 skipped + 0 failed、perf full 669.4ms / placeholder 299.4ms。
+历史基线（非当前权威）：`p3-gate3`（2026-12-08 22:53 CST，12 项串行 exit 0，HEAD 全程 `8b12147`）：build 0、check 0、vitest 34 files / 189 tests、Python agent 82 通过 + 1 skipped (83 total) / project 23 / root 105 passed + 1 skipped (106 total)、py_compile 7 个本次改动 py、e2e 77 passed + 2 skipped + 0 failed、perf full 669.4ms / placeholder 299.4ms。
 
 ## 6. 静态终审与风险
 

@@ -2,9 +2,9 @@
 
 > 结论：**可发布，无 P0/P1**。残余 P2 不阻塞发布，详见 §4。
 >
-> 基线：分支 `feat/m6-phase5-review`，基线 `main@9f99fec`（PR #15 merge commit `9f99fecfec3a1ed9af862e5b887175b739465e67`，短 `9f99fec`）；Phase 5 PR #19 已创建（交付 head `b9fd416`；review 修复后最终 head 以 `headRefOid` 为准）；本轮不 commit / 不 push。
+> 基线：分支 `feat/m6-phase5-review`，基线 `main@9f99fec`（PR #15 merge commit `9f99fecfec3a1ed9af862e5b887175b739465e67`，短 `9f99fec`）；Phase 5 PR #19 已合并，**最终交付 head `1894626`、合并提交 `e37b96f`**（`main@e37b96f`）；本轮不 commit / 不 push。
 >
-> 权威门禁：`p5-gate2`，2026-12-09 18:59 CST 起，12 项验收全绿；预检/收尾脚本聚合 exit 1 系自检误判，事实均复核通过，HEAD 全程 `b9fd416`；数字见 §6 与 [`docs/reviews/M6-acceptance.md`](M6-acceptance.md)。`p5-gate`（2026-12-09 18:37–18:42 CST，HEAD `9f99fec`）作为历史基线保留。
+> 权威门禁：`p5-gate2`，2026-12-09 18:59 CST 起，12 项验收全绿；预检/收尾脚本聚合 exit 1 系自检误判，事实均复核通过；当时执行 HEAD 为 Phase 5 交付链，最终交付 head `1894626`、合并提交 `e37b96f`；数字见 §6 与 [`docs/reviews/M6-acceptance.md`](M6-acceptance.md)。`p5-gate`（2026-12-09 18:37–18:42 CST，HEAD `9f99fec`）作为历史基线保留。
 
 ## 1. 审查范围与方法
 
@@ -69,7 +69,7 @@
 
 ## 6. 门禁摘要（`p5-gate2`，2026-12-09 18:59 CST 起）
 
-12 项验收全绿；预检/收尾脚本聚合 exit 1 系自检误判，事实均复核通过，HEAD 全程 `b9fd416`。
+12 项验收全绿；预检/收尾脚本聚合 exit 1 系自检误判，事实均复核通过；当时执行 HEAD 为 Phase 5 交付链，最终交付 head `1894626`、合并提交 `e37b96f`。
 
 | 项 | 结果 |
 |---|---|
@@ -91,4 +91,4 @@
 
 ## 7. 发布方式
 
-Phase 5 PR #19 已创建（交付 head `b9fd416`；review 修复后最终 head 以 `headRefOid` 为准）。未经当前对话明确授权不 commit / 不 push；Phase 4 PR #15 已合并 `9f99fec`，为 Phase 5 基线。
+Phase 5 PR #19 已合并（最终交付 head `1894626`，合并提交 `e37b96f`）。未经当前对话明确授权不 commit / 不 push；Phase 4 PR #15 已合并 `9f99fec`，为 Phase 5 基线。

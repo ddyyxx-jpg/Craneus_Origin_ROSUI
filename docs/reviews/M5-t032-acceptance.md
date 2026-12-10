@@ -35,7 +35,7 @@
 | focused `node ... test e2e/undo-copy-paste.spec.ts` | **4 passed (13.4s)**，覆盖 P2 修补后的 pending commit 窗口 |
 | `node node_modules/@playwright/test/cli.js test` | **52 tests, 50 passed + 2 skipped, `E2E_EXIT=0`** (2.2m)；e2e 后 ROS 进程/端口均干净 |
 | `node e2e/capture-m1.mjs` / `node e2e/capture-ac.mjs` | M1 两张截图与 AC-5 100 节点证据重生成，见第 5 节最终实测 |
-| `ROSUI_PERF=1 node ... test e2e/perf.spec.ts` | 200 节点 LOD 压测 2 passed；最终 full 745.5ms / placeholder 326.8ms，见第 5 节 |
+| `ROSUI_PERF=1 node ... test e2e/perf.spec.ts` | 200 节点 LOD 压测 2 passed；最终 full / placeholder 首帧比例为历史测量值（测量浮动，不作固定基准），见第 5 节 |
 | `git diff --check` | `DIFF_CHECK_EXIT=0` |
 
 ## 4. 已知限制（沿用 M5 既有范围）
@@ -51,7 +51,7 @@
 - **二分**：基线 worktree 分别套用 `editor.ts` 与 App 侧补丁，确认 `editor.ts` 的 Set 多选/渲染改动单独 2 passed（745.6/323.3ms），App.tsx + `history.ts`/`nodeRenderers.tsx`/`useParamBinding.ts` 单独失败（737.7/2481.7ms）。进一步三组变体验证：仅删 `commitGraphIfChanged()` 末尾 `refresh();` 即恢复 2 passed（742.5/312.3ms）；删自动 pipes 也恢复；两者都删亦恢复。根因是 200 节点/149 连线批量添加时 80ms 自动提交触发 `setGraph()` → `CurrentIR` 对整张 GraphIR `JSON.stringify(graph, null, 2)`，使 placeholder 相对 full 的首帧比从 ~0.43 恶化到 ~3.4。
 - **修复**：保留 T-032 自动提交与快捷键语义，只让 `commitGraphIfChanged()` 更新 ref 历史栈，不再 `setGraph()`；IR 面板继续由用户改值 `onValue`、程序写值 `setValue`、加载成功与 `restoreGraphSilently()` 显式刷新。`apps/web/src/rete/editor.ts` 另把 render 热路径的选中标记从全图扫描改成 O(1) 单节点标记，避免批量建图 O(n²)；全图扫描保留给显式改选中集合/缩放切换。
 - **最小回归**：`CHECK_EXIT=0`；`VITEST_EXIT=0`（10 files / 61 passed）；`ROSUI_PERF=1` 2 passed（full 749.2ms / placeholder 318.1ms，dragAvg 0.015/0.010）；focused `e2e/undo-copy-paste.spec.ts + e2e/controls.spec.ts + e2e/lod.spec.ts` 17 passed（含 `current-ir` 控件断言、T-032 4 例与 LOD 选中态）；`git diff --check` 0；进程/端口均干净。
-- **最终全量门禁**（`/tmp/rosui-t032-finalgate.summary`）：`BUILD_EXIT=0`、`CHECK_EXIT=0`、`VITEST_EXIT=0`（61 例）、`VITE_READY_EXIT=0`、`SHOTS_EXIT=0`、`AC5_EXIT=0`（`docs/artifacts/ac5-100-nodes.json` = `{"maxLongTaskMs":0,"nodeCount":100}`）、全量 `E2E_EXIT=0`（52 tests / 50 passed + 2 skipped，2.1m；AC-4 1544ms 完成 `connected → disconnected → connecting → disconnected → connecting → connected`）、`PERF_EXIT=0`（full 745.5ms / placeholder 326.8ms，2 passed）、`DIFF_CHECK_EXIT=0`、最终进程/端口均干净。父脚本被 harness SIGKILL 后 e2e 作为孤儿完成，收尾 perf/diff 在同一工作树补跑并把汇总拼接完整；所有日志路径为 `/tmp/rosui-t032-finalgate-*.log`。
+- **最终全量门禁**（`/tmp/rosui-t032-finalgate.summary`）：`BUILD_EXIT=0`、`CHECK_EXIT=0`、`VITEST_EXIT=0`（61 例）、`VITE_READY_EXIT=0`、`SHOTS_EXIT=0`、`AC5_EXIT=0`（`docs/artifacts/ac5-100-nodes.json` = `{"maxLongTaskMs":0,"nodeCount":100}`）、全量 `E2E_EXIT=0`（52 tests / 50 passed + 2 skipped，2.1m；AC-4 1544ms 完成 `connected → disconnected → connecting → disconnected → connecting → connected`）、`PERF_EXIT=0`（历史测量值，因浮动不作固定基准；2 passed）、`DIFF_CHECK_EXIT=0`、最终进程/端口均干净。父脚本被 harness SIGKILL 后 e2e 作为孤儿完成，收尾 perf/diff 在同一工作树补跑并把汇总拼接完整；所有日志路径为 `/tmp/rosui-t032-finalgate-*.log`。
 
 ## 6. PR #6 首轮审查后的 P2 修复与复审
 

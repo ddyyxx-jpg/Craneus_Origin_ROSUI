@@ -448,11 +448,14 @@ describe('mockTransport M2 routes', () => {
     const long = logs.data.lines.find((line) => line.seq === 2);
     expect(long).toBeDefined();
     expect(new TextEncoder().encode(long!.text).byteLength).toBeLessThanOrEqual(8192);
-    expect(long!.text).toContain('truncated by mock');
+    expect(long!.text.endsWith('...[truncated]')).toBe(true);
+    expect(long!.text).not.toContain('truncated by mock');
+    expect(logs.data.truncated).toBe(true);
 
     const second = await m2.executionLogs({ processId, after: 2 });
     if (!second.ok) throw new Error(second.error.message);
     expect(new TextEncoder().encode(second.data.lines[0]!.text).byteLength).toBeLessThanOrEqual(8192);
+    expect(second.data.truncated).toBe(true);
 
     delete bridge.__rosuiM2LongLine;
     delete bridge.__rosuiM2LogBurst;
@@ -475,6 +478,6 @@ describe('mockTransport M2 routes', () => {
     expect(bridge.__rosuiM2NextTruncated).toBeUndefined();
 
     const second = await m2.executionLogs({ processId: start.data.processId, after: 0 });
-    expect(second.ok && second.data.truncated).toBe(false);
+    expect(second.ok && second.data.truncated).toBe(true);
   });
 });

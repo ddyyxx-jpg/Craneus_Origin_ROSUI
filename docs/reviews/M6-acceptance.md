@@ -2,9 +2,9 @@
 
 > 结论：**可发布**。M6-AC-1/2/3/5/6/7/10 PASS，AC-4/8/9 PARTIAL（真机部分 NOT_RUN）。无 P0/P1，残余 P2 见 [`docs/reviews/M6-final-review.md`](M6-final-review.md) §4。
 >
-> 基线：分支 `feat/m6-phase5-review`，`main@9f99fec`（PR #15 merge commit `9f99fecfec3a1ed9af862e5b887175b739465e67`）；Phase 5 PR #19 已创建（交付 head `b9fd416`；review 修复后最终 head 以 `headRefOid` 为准）。
+> 基线：分支 `feat/m6-phase5-review`，`main@9f99fec`（PR #15 merge commit `9f99fecfec3a1ed9af862e5b887175b739465e67`）；Phase 5 PR #19 已合并，**最终交付 head `1894626`、合并提交 `e37b96f`**（`main@e37b96f`）。
 >
-> 权威门禁：`p5-gate2`，2026-12-09 18:59 CST 起，12 项验收全绿；预检/收尾脚本聚合 exit 1 系自检误判，事实均复核通过，HEAD 全程 `b9fd416`。`p5-gate`（2026-12-09 18:37–18:42 CST，HEAD `9f99fec`）作为历史基线保留。
+> 权威门禁：`p5-gate2`，2026-12-09 18:59 CST 起，12 项验收全绿；预检/收尾脚本聚合 exit 1 系自检误判，事实均复核通过；当时执行 HEAD 为 Phase 5 交付链，最终交付 head `1894626`、合并提交 `e37b96f`。`p5-gate`（2026-12-09 18:37–18:42 CST，HEAD `9f99fec`）作为历史基线保留。
 
 ## 1. 基线与冻结边界
 
@@ -14,7 +14,7 @@
 
 ## 2. 门禁表（`p5-gate2`，2026-12-09 18:59 CST 起）
 
-12 项验收全绿；预检/收尾脚本聚合 exit 1 系自检误判，事实均复核通过，HEAD 全程 `b9fd416`。
+12 项验收全绿；预检/收尾脚本聚合 exit 1 系自检误判，事实均复核通过；当时执行 HEAD 为 Phase 5 交付链，最终交付 head `1894626`、合并提交 `e37b96f`。
 
 | 项 | 结果 |
 |---|---|
@@ -84,5 +84,5 @@
 
 ## 6. 风险与发布
 
-- 残余 P2 五项：真编译/真启动未执行、per-node Stop 仍走 RunPanel、跨进程日志 e2e 仅单测、真实 ROSWORK smoke 未跑、日志内存 ring buffer（详见 `M6-final-review.md` §4）。
-- Phase 5 PR #19 已创建（交付 head `b9fd416`；review 修复后最终 head 以 `headRefOid` 为准）。未经当前对话明确授权不 commit / 不 push。
+- 残余 P2 **六条**（与 `M6-final-review.md` §4 一致）：真编译/真启动未执行、per-node Stop 仍走 RunPanel、跨进程日志 e2e 仅单测、真实 ROSWORK smoke 未跑、日志内存 ring buffer、**e2e 全部 mock/dry-run，真链路无证据（假绿风险）**。
+- Phase 5 PR #19 已合并（最终交付 head `1894626`，合并提交 `e37b96f`）。未经当前对话明确授权不 commit / 不 push。

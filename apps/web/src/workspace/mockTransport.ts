@@ -429,6 +429,7 @@ function executionPlan(body: Record<string, unknown>): ExecutionPlanResult {
 const MOCK_PROCESSES: ProcessInfo[] = [];
 const MOCK_PROCESS_START_MS = new Map<string, number>();
 const MOCK_PROCESS_LOG_HIGH_WATER = new Map<string, number>();
+const MOCK_PROCESS_LOG_TRUNCATED = new Map<string, boolean>();
 
 // 后端 process.py 已合并 stdout/stderr，统一标记为 stdout，避免前端再区分两个流。
 const MOCK_LOG_TEMPLATES: readonly string[] = [
@@ -447,11 +448,15 @@ export function mockBurstLine(seq: number): string {
   return `mock: burst line ${seq}`;
 }
 
-/** 模拟后端对单行日志的字节上限：超限文本按 UTF-8 截到 8192B 内并标记截断。 */
+/**
+ * 模拟后端对单行日志的字节上限：超限文本按 UTF-8 截到 8192B 内并标记截断。
+ * 注：JS TextEncoder 对孤立 surrogate 输出 U+FFFD（3B），Python errors="replace" 为 `?`（1B）；
+ * 仅非法 Unicode 输入下极微差异，不影响正常日志。
+ */
 export function truncateMockLogLine(text: string): string {
   const bytes = new TextEncoder().encode(text);
   if (bytes.byteLength <= MOCK_LOG_LINE_MAX_BYTES) return text;
-  const suffix = '…[truncated by mock]';
+  const suffix = '...[truncated]';
   const budget = MOCK_LOG_LINE_MAX_BYTES - new TextEncoder().encode(suffix).byteLength;
   const slice = bytes.slice(0, budget);
   let cut = slice.length;
@@ -731,16 +736,21 @@ export function createMockAgentTransport(): MockAgentTransport {
             : isBurst
               ? mockBurstLine(seq)
               : MOCK_LOG_TEMPLATES[seq - 1] ?? 'mock: heartbeat';
+          const text = truncateMockLogLine(raw);
+          if (text !== raw) MOCK_PROCESS_LOG_TRUNCATED.set(processId, true);
           lines.push({
             seq,
             stream: 'stdout',
-            text: truncateMockLogLine(raw),
+            text,
             at: new Date(startMs + (seq - 1) * 300).toISOString(),
           });
         }
         const nextTruncated = globals.__rosuiM2NextTruncated === true;
         if (nextTruncated) delete globals.__rosuiM2NextTruncated;
-        const truncated = nextTruncated || highWater > MOCK_LOG_RING_CAPACITY;
+        if (nextTruncated || highWater > MOCK_LOG_RING_CAPACITY) {
+          MOCK_PROCESS_LOG_TRUNCATED.set(processId, true);
+        }
+        const truncated = MOCK_PROCESS_LOG_TRUNCATED.get(processId) === true;
         const data: ExecutionLogsData = {
           protocol: 4,
           processId,

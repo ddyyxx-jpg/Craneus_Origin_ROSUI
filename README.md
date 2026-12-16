@@ -23,6 +23,7 @@ ROS 2 可视化节点编辑器 —— 目标：像 ComfyUI 一样在画布节点
 
 | 文件 | 内容 |
 |---|---|
+| [`docs/PROJECT-OVERVIEW.md`](docs/PROJECT-OVERVIEW.md) | **项目综述（一页式）：目标 / 计划 / 现状**，含里程碑、协议版本、门禁数字、未做项与下一步 |
 | [`docs/ROSUI-落地方案.md`](docs/ROSUI-落地方案.md) | 主方案：能力定义、架构、ADR、GraphIR、关键技术点、里程碑、会话拓扑、角色分工、流水线、门禁、风险 |
 | [`docs/backlog.md`](docs/backlog.md) | 任务卡（T-001..T-041，M0–M6 Phase 6） |
 | [`docs/reviews/M5-acceptance.md`](docs/reviews/M5-acceptance.md) | AC-1..5 逐条验收报告：用例/截图/门禁数字/AC-4 缺口修复 |
